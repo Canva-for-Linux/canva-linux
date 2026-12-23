@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita 7zip xdg-utils desktop-file-utils shellcheck gcc pkgconf
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-default-features -- -D warnings
+      # Darling and the identity provider are replaced by stand-ins here; see docs/COMPATIBILITY.md.
+      - run: cargo test --locked
+      - run: desktop-file-validate data/*.desktop
+      - run: shellcheck tests/fixtures/make.sh tests/fixtures/darling
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources advisories
+
+  no-proprietary-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Only the small test images may be disk images
+        run: |
+          test -z "$(git ls-files | grep -iE '\.(dmg|icns|asar|app)$' | grep -v '^tests/fixtures/')"
+          test -z "$(find tests/fixtures -size +100k)"
+
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git namcap
+      - uses: actions/checkout@v4
+      - name: Build the package from this commit
+        run: |
+          useradd -m builder
+          git config --global --add safe.directory "$PWD"
+          sed -i "s|git+\$url.git#tag=v\$pkgver|git+file://$PWD#commit=$(git rev-parse HEAD)|" packaging/arch/PKGBUILD
+          chown -R builder .
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+          su builder -c 'git config --global --add safe.directory "*" && cd packaging/arch && makepkg -s --noconfirm && namcap PKGBUILD *.pkg.tar.zst'
+          pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
+          canva-linux --version
+          pacman -R --noconfirm canva-linux
+          test ! -e /usr/bin/canva-linux
