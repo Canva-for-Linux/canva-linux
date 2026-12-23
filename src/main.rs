@@ -22,8 +22,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Install Canva from its macOS disk image, or replace the installed version
-    Install { dmg: PathBuf },
+    /// Download the current Canva from Canva's release server and install it
+    Install {
+        /// Use this macOS disk image instead of downloading one
+        #[arg(long)]
+        dmg: Option<PathBuf>,
+    },
+    /// Install a newer Canva if there is one
+    Update,
     /// Start Canva, or hand it links and files
     Run { targets: Vec<String> },
     /// Stop Canva's Darling container
@@ -55,6 +61,8 @@ enum Cmd {
         scale: Option<f64>,
         #[arg(long)]
         collect_missing_symbols: Option<bool>,
+        #[arg(long)]
+        auto_update: Option<bool>,
     },
     /// Show what works and what does not
     Diagnose {
@@ -128,10 +136,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         }
-        Cmd::Install { dmg } => {
-            let r = installer::install(&paths, &config()?, &dmg, &say)?;
-            println!("Installed Canva {}", r.version);
+        Cmd::Install { dmg: Some(dmg) } => {
+            println!("Installed Canva {}", installer::install(&paths, &config()?, &dmg, &say)?.version)
         }
+        Cmd::Install { dmg: None } | Cmd::Update => match feed::Feed::official().install_latest(&paths, &config()?, &say)? {
+            Some(r) => println!("Installed Canva {}", r.version),
+            None => println!("Canva is up to date"),
+        },
         Cmd::Run { targets } => {
             let c = config()?;
             let running = launcher::is_running(&paths);
@@ -146,6 +157,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     eprintln!("{}: {}", f.kind, f.detail);
                 }
                 eprintln!("Canva ran for {} s. Log: {}", l.seconds.unwrap_or(0), l.log.display());
+                // Canva is closed now, so an update disturbs nobody. A failure is not Canva's and is only mentioned.
+                if l.exit_code == Some(0) && feed::check_due(&paths, &c) {
+                    let update = runtime::Runtime::find(&paths, &c)
+                        .and_then(|r| r.shutdown())
+                        .and_then(|()| feed::Feed::official().install_latest(&paths, &c, &say));
+                    if let Err(e) = update {
+                        eprintln!("No update: {}", redact::redact(&format!("{e:#}")));
+                    }
+                }
                 return Ok(match l.exit_code {
                     Some(0) => ExitCode::SUCCESS,
                     _ => ExitCode::FAILURE,
@@ -190,7 +210,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 RuntimeCmd::Remove { name } => runtime::remove(&paths, &name)?,
             }
         }
-        Cmd::Config { display, gpu, scale, collect_missing_symbols } => {
+        Cmd::Config { display, gpu, scale, collect_missing_symbols, auto_update } => {
             let mut c = config()?;
             if let Some(d) = display {
                 c.display = match d.as_str() {
@@ -207,6 +227,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             if let Some(m) = collect_missing_symbols {
                 c.collect_missing_symbols = m;
+            }
+            if let Some(a) = auto_update {
+                c.auto_update = a;
             }
             c.save(&paths)?;
             print!("{}", toml_text(&c)?);

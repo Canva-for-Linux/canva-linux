@@ -5,27 +5,12 @@ use canva_linux::config::{Config, Display, Gpu};
 use canva_linux::diagnostics::{self, Report};
 use canva_linux::paths::{Lock, Paths};
 use canva_linux::runtime::{self, Runtime};
-use canva_linux::{desktop, installer, launcher, prefix, redact, APP_ID};
+use canva_linux::{desktop, feed, installer, launcher, prefix, redact, APP_ID};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::LazyLock;
-
-static ITALIAN: LazyLock<bool> = LazyLock::new(|| {
-    let v = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
-    v.is_some_and(|v| v.starts_with("it"))
-});
-
-/// English or Italian, by the locale.
-fn tr(en: &'static str, it: &'static str) -> &'static str {
-    if *ITALIAN {
-        it
-    } else {
-        en
-    }
-}
 
 struct Ui {
     paths: Paths,
@@ -88,7 +73,7 @@ impl Ui {
     fn build(app: &adw::Application, paths: Paths) {
         let stack = adw::ViewStack::new();
         let primary = gtk::Button::builder().css_classes(["suggested-action", "pill"]).halign(gtk::Align::Center).build();
-        let stop = gtk::Button::builder().label(tr("Stop Darling", "Ferma Darling")).css_classes(["pill"]).visible(false).build();
+        let stop = gtk::Button::builder().label("Stop Darling").css_classes(["pill"]).visible(false).build();
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
         buttons.append(&primary);
         buttons.append(&stop);
@@ -113,18 +98,13 @@ impl Ui {
             hero,
             primary,
             stop,
-            rows: [
-                row("Darling", "…"),
-                row(tr("Graphics", "Grafica"), "…"),
-                row(tr("Last launch", "Ultimo avvio"), "…"),
-                row(tr("Sign-in links", "Link di accesso"), "…"),
-            ],
+            rows: [row("Darling", "…"), row("Graphics", "…"), row("Last launch", "…"), row("Sign-in links", "…")],
             installed_only: Default::default(),
             rollback: Default::default(),
             runtime_rollback: Default::default(),
-            checks: adw::PreferencesGroup::builder().title(tr("Checks", "Verifiche")).build(),
+            checks: adw::PreferencesGroup::builder().title("Checks").build(),
             check_rows: Default::default(),
-            host: row(tr("This computer", "Questo computer"), "…"),
+            host: row("This computer", "…"),
             installed: Cell::new(false),
             working: Cell::new(false),
             stack,
@@ -132,26 +112,22 @@ impl Ui {
         });
         ui.pages();
         let u = ui.clone();
-        ui.primary.connect_clicked(move |_| if u.installed.get() { u.launch() } else { u.choose_image() });
+        ui.primary.connect_clicked(move |_| if u.installed.get() { u.launch() } else { u.install_latest(false) });
         let u = ui.clone();
         ui.stop.connect_clicked(move |_| {
-            u.ask(
-                tr("Stop Darling?", "Fermare Darling?"),
-                tr(
-                    "Canva closes at once. Changes it has not saved are lost.",
-                    "Canva si chiude subito. Le modifiche non salvate vanno perse.",
-                ),
-                tr("Stop", "Ferma"),
-                |u| {
-                    u.task(|p, c, _| {
-                        Runtime::find(p, c)?.shutdown()?;
-                        Ok(String::new())
-                    })
-                },
-            );
+            u.ask("Stop Darling?", "Canva closes at once. Changes it has not saved are lost.", "Stop", |u| {
+                u.task(|p, c, _| {
+                    Runtime::find(p, c)?.shutdown()?;
+                    Ok(String::new())
+                })
+            });
         });
         ui.window.present();
         ui.refresh();
+        let c = Config::load(&ui.paths).unwrap_or_default();
+        if feed::check_due(&ui.paths, &c) && !launcher::is_running(&ui.paths) {
+            ui.install_latest(true);
+        }
         // Notices that Canva was closed, without watching all the time.
         let u = Rc::downgrade(&ui);
         ui.window.connect_is_active_notify(move |w| {
@@ -190,179 +166,103 @@ impl Ui {
     fn pages(self: &Rc<Self>) {
         let top = adw::PreferencesGroup::new();
         top.add(&self.hero);
-        self.page("home", "Canva", "go-home-symbolic", &[&top, &group(tr("Status", "Stato"), &self.rows.iter().collect::<Vec<_>>())]);
+        self.page("home", "Canva", "go-home-symbolic", &[&top, &group("Status", &self.rows.iter().collect::<Vec<_>>())]);
 
-        let choose = tr("Choose…", "Scegli…");
-        let install = self.action(
-            tr("Install or update", "Installa o aggiorna"),
-            tr("From the macOS disk image (.dmg) that Canva offers", "Dall'immagine disco (.dmg) per macOS fornita da Canva"),
-            choose,
-            None,
-            |u| u.choose_image(),
-        );
-        let repair = self.action(
-            tr("Repair", "Ripara"),
-            tr("Verifies every file and restores the menu entry", "Verifica ogni file e ripristina la voce di menu"),
-            tr("Repair", "Ripara"),
-            None,
-            |u| u.task(|p, _, _| Ok(format!("{} {}", installer::repair(p)?, tr("files are intact", "file sono intatti")))),
-        );
-        let back = self.action(
-            tr("Earlier version", "Versione precedente"),
-            tr("The one that was replaced last", "Quella sostituita per ultima"),
-            tr("Go back", "Torna"),
-            None,
-            |u| u.task(|p, c, _| Ok(format!("Canva {}", installer::rollback(p, c)?.version))),
-        );
-        let folder = self.action(
-            tr("Files", "File"),
-            tr("Installation and log folders", "Cartelle di installazione e dei log"),
-            tr("Open", "Apri"),
-            None,
-            |u| u.show_folder(&u.paths.data),
-        );
-        let logs = self.action(
-            "Log",
-            tr("Credentials are removed before anything is written", "Le credenziali vengono rimosse prima della scrittura"),
-            tr("Open", "Apri"),
-            None,
-            |u| u.show_folder(&u.paths.logs()),
-        );
-        let remove = self.action(
-            tr("Uninstall", "Disinstalla"),
-            tr("Your sign-in and local data are kept", "L'accesso e i dati locali vengono conservati"),
-            tr("Uninstall", "Disinstalla"),
-            Some("destructive-action"),
-            |u| {
-                u.ask(
-                    tr("Uninstall Canva?", "Disinstallare Canva?"),
-                    tr(
-                        "The prefix with your sign-in stays, and is used again if you reinstall.",
-                        "Il prefisso con il tuo accesso resta e verrà riutilizzato se reinstalli.",
-                    ),
-                    tr("Uninstall", "Disinstalla"),
-                    |u| {
-                        u.task(|p, c, _| {
-                            installer::uninstall(p, c, false)?;
-                            Ok(tr("Canva was removed", "Canva è stato rimosso").into())
-                        })
-                    },
-                )
-            },
-        );
-        let backup = self.action(
-            "Backup",
-            tr("Contains your signed-in session: keep it private", "Contiene la tua sessione: tienilo privato"),
-            tr("Create", "Crea"),
-            None,
-            |u| {
+        let choose = "Choose…";
+        let install = self.action("Update", "From Canva's own release server. Also done once a day by itself", "Check now", None, |u| {
+            u.install_latest(false)
+        });
+        let file =
+            self.action("Install from a file", "A macOS disk image (.dmg) that you already have", choose, None, |u| u.choose_image());
+        let repair = self.action("Repair", "Verifies every file and restores the menu entry", "Repair", None, |u| {
+            u.task(|p, _, _| Ok(format!("{} {}", installer::repair(p)?, "files are intact")))
+        });
+        let back = self.action("Earlier version", "The one that was replaced last", "Go back", None, |u| {
+            u.task(|p, c, _| Ok(format!("Canva {}", installer::rollback(p, c)?.version)))
+        });
+        let folder = self.action("Files", "Installation and log folders", "Open", None, |u| u.show_folder(&u.paths.data));
+        let logs =
+            self.action("Log", "Credentials are removed before anything is written", "Open", None, |u| u.show_folder(&u.paths.logs()));
+        let remove = self.action("Uninstall", "Your sign-in and local data are kept", "Uninstall", Some("destructive-action"), |u| {
+            u.ask("Uninstall Canva?", "The prefix with your sign-in stays, and is used again if you reinstall.", "Uninstall", |u| {
                 u.task(|p, c, _| {
-                    Ok(format!(
-                        "{} {}",
-                        tr("Saved:", "Salvato:"),
-                        prefix::backup(p, &Runtime::find(p, c)?)?.file_name().unwrap_or_default().to_string_lossy()
-                    ))
+                    installer::uninstall(p, c, false)?;
+                    Ok("Canva was removed".into())
                 })
-            },
-        );
-        let restore = self.action(
-            tr("Restore", "Ripristina"),
-            tr("The present prefix is moved aside, not deleted", "Il prefisso attuale viene spostato, non eliminato"),
-            choose,
-            None,
-            |u| {
-                let start = u.paths.backups();
-                u.choose_file(tr("Backup", "Backup"), "*.tar.zst", Some(start), |u, f| {
-                    u.task(move |p, c, _| {
-                        prefix::restore(p, &Runtime::find(p, c)?, &f)?;
-                        Ok(tr("The prefix was restored", "Il prefisso è stato ripristinato").into())
-                    })
-                });
-            },
-        );
-        let add = self.action(
-            tr("Add a Darling build", "Aggiungi una build di Darling"),
-            tr("A tar archive with bin/darling", "Un archivio tar con bin/darling"),
-            choose,
-            None,
-            |u| {
-                u.choose_file("Darling", "*.tar*", None, |u, f| {
-                    u.task(move |p, c, say| {
-                        let stem = f.file_name().and_then(|n| n.to_str()).and_then(|n| n.split(".tar").next()).unwrap_or("darling");
-                        let name: String =
-                            stem.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
-                        let _lock = Lock::acquire(p)?;
-                        if let Ok(r) = Runtime::find(p, c) {
-                            r.require_stopped()?;
-                        }
-                        say(tr("Unpacking", "Estrazione"));
-                        runtime::add(p, &f, &name)?;
-                        Ok(format!("{} {name}", tr("Using", "In uso:")))
-                    })
+            })
+        });
+        let backup = self.action("Backup", "Contains your signed-in session: keep it private", "Create", None, |u| {
+            u.task(|p, c, _| {
+                Ok(format!("{} {}", "Saved:", prefix::backup(p, &Runtime::find(p, c)?)?.file_name().unwrap_or_default().to_string_lossy()))
+            })
+        });
+        let restore = self.action("Restore", "The present prefix is moved aside, not deleted", choose, None, |u| {
+            let start = u.paths.backups();
+            u.choose_file("Backup", "*.tar.zst", Some(start), |u, f| {
+                u.task(move |p, c, _| {
+                    prefix::restore(p, &Runtime::find(p, c)?, &f)?;
+                    Ok("The prefix was restored".into())
                 })
-            },
-        );
-        let old = self.action(
-            tr("Earlier Darling build", "Build di Darling precedente"),
-            tr("If the present one does not work", "Se quella attuale non funziona"),
-            tr("Go back", "Torna"),
-            None,
-            |u| {
-                u.task(|p, c, _| {
+            });
+        });
+        let add = self.action("Add a Darling build", "A tar archive with bin/darling", choose, None, |u| {
+            u.choose_file("Darling", "*.tar*", None, |u, f| {
+                u.task(move |p, c, say| {
+                    let stem = f.file_name().and_then(|n| n.to_str()).and_then(|n| n.split(".tar").next()).unwrap_or("darling");
+                    let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
                     let _lock = Lock::acquire(p)?;
-                    Runtime::find(p, c)?.require_stopped()?;
-                    Ok(format!("{} {}", tr("Using", "In uso:"), runtime::rollback(p)?))
+                    if let Ok(r) = Runtime::find(p, c) {
+                        r.require_stopped()?;
+                    }
+                    say("Unpacking");
+                    runtime::add(p, &f, &name)?;
+                    Ok(format!("{} {name}", "Using"))
                 })
-            },
-        );
+            })
+        });
+        let old = self.action("Earlier Darling build", "If the present one does not work", "Go back", None, |u| {
+            u.task(|p, c, _| {
+                let _lock = Lock::acquire(p)?;
+                Runtime::find(p, c)?.require_stopped()?;
+                Ok(format!("{} {}", "Using", runtime::rollback(p)?))
+            })
+        });
         *self.installed_only.borrow_mut() = [&repair, &remove, &backup].map(|r| r.clone().upcast()).into();
         *self.rollback.borrow_mut() = Some(back.clone().upcast());
         *self.runtime_rollback.borrow_mut() = Some(old.clone().upcast());
         self.page(
             "manage",
-            tr("Manage", "Gestione"),
+            "Manage",
             "applications-system-symbolic",
             &[
-                &group("Canva", &[&install, &repair, &back, &folder, &logs, &remove]),
-                &group(tr("Data", "Dati"), &[&backup, &restore]),
+                &group("Canva", &[&install, &file, &repair, &back, &folder, &logs, &remove]),
+                &group("Data", &[&backup, &restore]),
                 &group("Darling", &[&add, &old]),
             ],
         );
         self.settings();
 
-        let copy = self.action(
-            tr("Report", "Resoconto"),
-            tr("Without credentials, for a bug report", "Senza credenziali, per una segnalazione"),
-            tr("Copy", "Copia"),
-            None,
-            |u| {
-                let (p, u) = (u.paths.clone(), u.clone());
-                glib::spawn_future_local(async move {
-                    let text = gio::spawn_blocking(move || diagnostics::report_json(&p, &Config::load(&p).unwrap_or_default()))
-                        .await
-                        .unwrap_or_default();
-                    u.window.clipboard().set_text(&text);
-                    u.toast(tr("Copied", "Copiato"));
-                });
-            },
-        );
-        self.page(
-            "diagnostics",
-            tr("Diagnostics", "Diagnostica"),
-            "system-search-symbolic",
-            &[&group(tr("System", "Sistema"), &[&self.host, &copy]), &self.checks],
-        );
+        let copy = self.action("Report", "Without credentials, for a bug report", "Copy", None, |u| {
+            let (p, u) = (u.paths.clone(), u.clone());
+            glib::spawn_future_local(async move {
+                let text = gio::spawn_blocking(move || diagnostics::report_json(&p, &Config::load(&p).unwrap_or_default()))
+                    .await
+                    .unwrap_or_default();
+                u.window.clipboard().set_text(&text);
+                u.toast("Copied");
+            });
+        });
+        self.page("diagnostics", "Diagnostics", "system-search-symbolic", &[&group("System", &[&self.host, &copy]), &self.checks]);
 
         let header = adw::HeaderBar::builder()
             .title_widget(&adw::ViewSwitcher::builder().stack(&self.stack).policy(adw::ViewSwitcherPolicy::Wide).build())
             .build();
-        let about = gtk::Button::builder().icon_name("help-about-symbolic").tooltip_text(tr("About", "Informazioni")).build();
+        let about = gtk::Button::builder().icon_name("help-about-symbolic").tooltip_text("About").build();
         let w = self.window.clone();
         about.connect_clicked(move |_| adw::AboutDialog::builder()
             .application_name("Canva for Linux").application_icon(APP_ID).version(env!("CARGO_PKG_VERSION")).license_type(gtk::License::Gpl30)
             .website("https://github.com/Canva-for-Linux/canva-linux")
-            .comments(tr("Unofficial. Not made, endorsed or supported by Canva or Apple. It runs your own copy of the macOS app through Darling.",
-                "Non ufficiale. Non realizzato, approvato o supportato da Canva o Apple. Esegue la tua copia dell'app macOS tramite Darling."))
+            .comments("Unofficial. Not made, endorsed or supported by Canva or Apple. It runs your own copy of the macOS app through Darling.")
             .build().present(Some(&w)));
         header.pack_end(&about);
         let view = adw::ToolbarView::new();
@@ -385,30 +285,25 @@ impl Ui {
         let combo = |title: &str, sub: &str, items: &[&str], selected: usize| {
             adw::ComboRow::builder().title(title).subtitle(sub).model(&gtk::StringList::new(items)).selected(selected as u32).build()
         };
-        let auto = tr("Automatic", "Automatico");
-        let display = combo(
-            tr("Display", "Sessione grafica"),
-            tr("Automatic uses Wayland when the session has it", "Automatico usa Wayland se disponibile"),
-            &[auto, "Wayland", "X11"],
-            now.display as usize,
-        );
-        let gpu = combo(
-            tr("Graphics", "Grafica"),
-            tr("Software is slower, and helps when the window stays empty", "Software è più lento, ma aiuta se la finestra resta vuota"),
-            &[auto, "Software"],
-            now.gpu as usize,
-        );
+        let auto = "Automatic";
+        let display = combo("Display", "Automatic uses Wayland when the session has it", &[auto, "Wayland", "X11"], now.display as usize);
+        let gpu = combo("Graphics", "Software is slower, and helps when the window stays empty", &[auto, "Software"], now.gpu as usize);
         let scales = [None, Some(1.0), Some(1.25), Some(1.5), Some(1.75), Some(2.0)];
         let scale = combo(
-            tr("Scale", "Scala"),
+            "Scale",
             "",
             &[auto, "100 %", "125 %", "150 %", "175 %", "200 %"],
             scales.iter().position(|s| *s == now.scale).unwrap_or(0),
         );
         let missing = adw::SwitchRow::builder()
-            .title(tr("List missing macOS functions", "Elenca le funzioni macOS mancanti"))
-            .subtitle(tr("For developers; slows the start", "Per sviluppatori; rallenta l'avvio"))
+            .title("List missing macOS functions")
+            .subtitle("For developers; slows the start")
             .active(now.collect_missing_symbols)
+            .build();
+        let update = adw::SwitchRow::builder()
+            .title("Update Canva automatically")
+            .subtitle("Once a day, when this window opens or Canva closes")
+            .active(now.auto_update)
             .build();
         let change = |f: Box<dyn Fn(&mut Config)>| {
             let u = self.clone();
@@ -418,7 +313,7 @@ impl Ui {
                     c.save(&u.paths)
                 });
                 match saved {
-                    Ok(()) => u.toast(tr("Used from the next start of Canva", "Valido dal prossimo avvio di Canva")),
+                    Ok(()) => u.toast("Saved. Launch settings apply from the next start"),
                     Err(e) => u.failed(&format!("{e:#}")),
                 }
             }
@@ -435,13 +330,18 @@ impl Ui {
         let r = missing.clone();
         let f = change(Box::new(move |c| c.collect_missing_symbols = r.is_active()));
         missing.connect_active_notify(move |_| f());
-        let g = adw::PreferencesGroup::builder().title(tr("Launch", "Avvio")).build();
+        let r = update.clone();
+        let f = change(Box::new(move |c| c.auto_update = r.is_active()));
+        update.connect_active_notify(move |_| f());
+        let up = adw::PreferencesGroup::builder().title("Updates").build();
+        up.add(&update);
+        let g = adw::PreferencesGroup::builder().title("Launch").build();
         g.add(&display);
         g.add(&gpu);
         g.add(&scale);
-        let d = adw::PreferencesGroup::builder().title(tr("Diagnosis", "Diagnosi")).build();
+        let d = adw::PreferencesGroup::builder().title("Diagnosis").build();
         d.add(&missing);
-        self.page("settings", tr("Settings", "Impostazioni"), "preferences-system-symbolic", &[&g, &d]);
+        self.page("settings", "Settings", "preferences-system-symbolic", &[&up, &g, &d]);
     }
 
     fn toast(&self, text: &str) {
@@ -451,14 +351,14 @@ impl Ui {
     }
 
     fn failed(&self, text: &str) {
-        let d = adw::AlertDialog::new(Some(tr("That did not work", "Operazione non riuscita")), Some(&redact::redact(text)));
-        d.add_response("ok", tr("Close", "Chiudi"));
+        let d = adw::AlertDialog::new(Some("That did not work"), Some(&redact::redact(text)));
+        d.add_response("ok", "Close");
         d.present(Some(&self.window));
     }
 
     fn ask(self: &Rc<Self>, title: &str, body: &str, yes: &str, f: impl Fn(&Rc<Self>) + 'static) {
         let d = adw::AlertDialog::new(Some(title), Some(body));
-        d.add_responses(&[("no", tr("Cancel", "Annulla")), ("yes", yes)]);
+        d.add_responses(&[("no", "Cancel"), ("yes", yes)]);
         d.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
         d.set_default_response(Some("no"));
         d.set_close_response("no");
@@ -473,7 +373,7 @@ impl Ui {
             return;
         }
         let (tx, rx) = async_channel::unbounded::<String>();
-        self.busy_label.set_text(tr("Working…", "Un momento…"));
+        self.busy_label.set_text("Working…");
         self.busy.set_reveal_child(true);
         self.stack.set_sensitive(false);
         let (u, p) = (self.clone(), self.paths.clone());
@@ -494,7 +394,7 @@ impl Ui {
             match result {
                 Ok(Ok(m)) => u.toast(&m),
                 Ok(Err(e)) => u.failed(&format!("{e:#}")),
-                Err(_) => u.failed(tr("The operation ended unexpectedly.", "L'operazione si è interrotta.")),
+                Err(_) => u.failed("The operation ended unexpectedly."),
             }
             u.refresh();
         });
@@ -516,11 +416,19 @@ impl Ui {
         });
     }
 
+    fn install_latest(self: &Rc<Self>, quiet: bool) {
+        self.task(move |p, c, say| match feed::Feed::official().install_latest(p, c, say) {
+            Ok(Some(r)) => Ok(format!("Installed Canva {}", r.version)),
+            Ok(None) => Ok(if quiet { String::new() } else { "Canva is up to date".into() }),
+            // An automatic check must not interrupt: being offline is normal.
+            Err(e) if quiet => Ok(format!("No update: {e:#}")),
+            Err(e) => Err(e),
+        });
+    }
+
     fn choose_image(self: &Rc<Self>) {
-        self.choose_file(tr("macOS disk image", "Immagine disco macOS"), "*.dmg", None, |u, f| {
-            u.task(move |p, c, say| {
-                Ok(format!("{} Canva {}", tr("Installed", "Installato"), installer::install(p, c, &f, &|m| say(progress(m)))?.version))
-            })
+        self.choose_file("macOS disk image", "*.dmg", None, |u, f| {
+            u.task(move |p, c, say| Ok(format!("{} Canva {}", "Installed", installer::install(p, c, &f, &|m| say(m))?.version)))
         });
     }
 
@@ -540,7 +448,7 @@ impl Ui {
             Err(e) => return self.failed(&e.to_string()),
         };
         self.primary.set_sensitive(false);
-        self.toast(tr("Starting Canva…", "Avvio di Canva…"));
+        self.toast("Starting Canva…");
         let u = self.clone();
         glib::timeout_add_seconds_local_once(3, move || u.refresh());
         let u = self.clone();
@@ -549,13 +457,7 @@ impl Ui {
             u.refresh();
             if !ok {
                 let why = launcher::last(&u.paths).and_then(|l| l.finding).map(|f| format!("{}\n{}", f.kind, f.detail));
-                u.failed(&why.unwrap_or_else(|| {
-                    tr(
-                        "Canva ended with an error. The log may say why.",
-                        "Canva è terminato con un errore. Il log può spiegarne il motivo.",
-                    )
-                    .into()
-                }));
+                u.failed(&why.unwrap_or_else(|| "Canva ended with an error. The log may say why.".into()));
             }
         });
     }
@@ -586,17 +488,14 @@ impl Ui {
                     None => self.hero.set_icon_name(Some(APP_ID)),
                 }
                 self.hero.set_title(&format!("Canva {}", glib::markup_escape_text(&i.version)));
-                self.hero.set_description(Some(if running { tr("Running", "In esecuzione") } else { tr("Installed", "Installato") }));
-                self.primary.set_label(if running { tr("Show Canva", "Mostra Canva") } else { tr("Open Canva", "Apri Canva") });
+                self.hero.set_description(Some(if running { "Running" } else { "Installed" }));
+                self.primary.set_label(if running { "Show Canva" } else { "Open Canva" });
             }
             None => {
                 self.hero.set_icon_name(Some(APP_ID));
-                self.hero.set_title(tr("Canva is not installed", "Canva non è installato"));
-                self.hero.set_description(Some(tr(
-                    "Choose the macOS disk image you downloaded from canva.com.",
-                    "Scegli l'immagine disco per macOS scaricata da canva.com.",
-                )));
-                self.primary.set_label(tr("Choose disk image…", "Scegli immagine disco…"));
+                self.hero.set_title("Canva is not installed");
+                self.hero.set_description(Some("The current version is downloaded from Canva and checked."));
+                self.primary.set_label("Install Canva");
             }
         }
         self.primary.set_sensitive(r.runtime.is_some());
@@ -605,19 +504,18 @@ impl Ui {
             Some(s) => s.version(),
             None => r.checks.first().map(|c| c.detail.clone()).unwrap_or_default(),
         });
-        let drivers =
-            if r.host.vulkan_drivers.is_empty() { tr("no Vulkan driver", "nessun driver Vulkan").into() } else { r.host.gpus.join(", ") };
-        let choice = if gpu == Gpu::Software { tr("Software", "Software") } else { tr("Automatic", "Automatica") };
+        let drivers = if r.host.vulkan_drivers.is_empty() { "no Vulkan driver".into() } else { r.host.gpus.join(", ") };
+        let choice = if gpu == Gpu::Software { "Software" } else { "Automatic" };
         self.rows[1].set_subtitle(&if drivers.is_empty() { choice.into() } else { format!("{choice} · {drivers}") });
         self.rows[2].set_subtitle(&match &r.last_launch {
-            None => tr("Never", "Mai").into(),
+            None => "Never".into(),
             Some(l) => {
                 let end = match (&l.finding, l.running && running, l.exit_code) {
-                    (_, true, _) => tr("running", "in esecuzione").into(),
+                    (_, true, _) => "running".into(),
                     (Some(f), _, code) if code != Some(0) => format!("{}: {}", f.kind, f.detail),
-                    (_, _, Some(0)) => format!("{} {} s", tr("ran for", "durata"), l.seconds.unwrap_or(0)),
-                    (_, _, Some(n)) => format!("{} {n}", tr("ended with error", "terminato con errore")),
-                    _ => tr("ended unexpectedly", "terminato in modo inatteso").into(),
+                    (_, _, Some(0)) => format!("{} {} s", "ran for", l.seconds.unwrap_or(0)),
+                    (_, _, Some(n)) => format!("{} {n}", "ended with error"),
+                    _ => "ended unexpectedly".into(),
                 };
                 format!("{} · {end}", ago(l.started_at))
             }
@@ -625,7 +523,7 @@ impl Ui {
         let links = r.checks.iter().find(|c| c.name == "Sign-in links");
         self.rows[3].set_visible(links.is_some());
         if let Some(l) = links {
-            self.rows[3].set_subtitle(if l.ok { tr("Return to Canva", "Tornano a Canva") } else { &l.detail });
+            self.rows[3].set_subtitle(if l.ok { "Return to Canva" } else { &l.detail });
         }
         let on = r.installed.is_some() && !container;
         self.installed_only.borrow().iter().for_each(|w| w.set_sensitive(on));
@@ -651,37 +549,13 @@ impl Ui {
         );
         self.check_rows.take().iter().for_each(|w| self.checks.remove(w));
         for c in &r.checks {
-            let w = row(check_name(c.name), &c.detail);
+            let w = row(c.name, &c.detail);
             let icon = gtk::Image::from_icon_name(if c.ok { "emblem-ok-symbolic" } else { "dialog-warning-symbolic" });
             icon.add_css_class(if c.ok { "success" } else { "warning" });
-            icon.set_tooltip_text(Some(if c.ok { "OK" } else { tr("Needs attention", "Da controllare") }));
+            icon.set_tooltip_text(Some(if c.ok { "OK" } else { "Needs attention" }));
             w.add_prefix(&icon);
             self.checks.add(&w);
             self.check_rows.borrow_mut().push(w);
         }
-    }
-}
-
-fn progress(m: &str) -> &str {
-    match m {
-        "Checking the disk image" => tr("Checking the disk image", "Controllo dell'immagine disco"),
-        "Unpacking" => tr("Unpacking", "Estrazione"),
-        "Verifying the application" => tr("Verifying the application", "Verifica dell'applicazione"),
-        "Preparing the Darling prefix" => tr("Preparing the Darling prefix", "Preparazione del prefisso Darling"),
-        "Installing" => tr("Installing", "Installazione"),
-        "Adding Canva to the applications menu" => tr("Adding Canva to the applications menu", "Aggiunta di Canva al menu"),
-        other => other,
-    }
-}
-
-fn check_name(name: &'static str) -> &'static str {
-    match name {
-        "Container mode" => tr(name, "Modalità del container"),
-        "System image" => tr(name, "Immagine di sistema"),
-        "Darling warning" => tr(name, "Avviso di Darling"),
-        "Display" => tr(name, "Sessione grafica"),
-        "Vulkan drivers" => tr(name, "Driver Vulkan"),
-        "Sign-in links" => tr(name, "Link di accesso"),
-        other => other,
     }
 }

@@ -59,7 +59,6 @@ fn entry(program: &str, extensions: &[String]) -> String {
     }
     format!(
         "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Canva\nComment=macOS application running through Darling (unofficial setup)\n\
-         Comment[it]=Applicazione macOS eseguita con Darling (configurazione non ufficiale)\n\
          Exec={} run %U\nIcon={LAUNCHER_ID}\nTerminal=false\nCategories=Graphics;\nStartupNotify=false\nMimeType={};\n",
         exec_quote(program),
         types.join(";")

@@ -63,6 +63,12 @@ impl Paths {
     pub fn last_launch(&self) -> PathBuf {
         self.state.join("last-launch.json")
     }
+    pub fn downloads(&self) -> PathBuf {
+        self.data.join("downloads")
+    }
+    pub fn last_check(&self) -> PathBuf {
+        self.state.join("last-update-check")
+    }
     pub fn installed_app(&self) -> PathBuf {
         self.prefix().join("Applications/Canva.app")
     }

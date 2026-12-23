@@ -31,6 +31,9 @@ zstd = "0.13"
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
 async-channel = { version = "2", optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+serde_yaml_ng = "0.10.0"
+base64 = "0.23.1"
 
 [dev-dependencies]
 tempfile = "3"

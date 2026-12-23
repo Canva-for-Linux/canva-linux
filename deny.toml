@@ -1,5 +1,5 @@
 [licenses]
-allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0", "Unlicense", "BSL-1.0", "0BSD"]
+allow = ["GPL-3.0-or-later", "MIT", "MIT-0", "ISC", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0", "Unlicense", "BSL-1.0", "0BSD"]
 
 [bans]
 multiple-versions = "allow"

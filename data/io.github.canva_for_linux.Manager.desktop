@@ -4,7 +4,6 @@ Version=1.5
 Name=Canva for Linux
 GenericName=Darling App Manager
 Comment=Install and run the macOS Canva app through Darling (unofficial)
-Comment[it]=Installa ed esegui l'app Canva per macOS con Darling (non ufficiale)
 Exec=canva-linux gui
 Icon=io.github.canva_for_linux.Manager
 Terminal=false

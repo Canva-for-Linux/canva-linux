@@ -1,6 +1,6 @@
 //! Installs and runs the official macOS Canva application through Darling.
 //!
-//! Nothing in this crate contains, downloads or redistributes Canva software: the user supplies the DMG.
+//! Nothing in this crate contains or redistributes Canva software. The user's copy comes from Canva's own release server.
 
 pub mod bundle;
 pub mod codesign;
@@ -9,6 +9,7 @@ pub mod deeplink;
 pub mod desktop;
 pub mod diagnostics;
 pub mod dmg;
+pub mod feed;
 pub mod host;
 pub mod icns;
 pub mod installer;

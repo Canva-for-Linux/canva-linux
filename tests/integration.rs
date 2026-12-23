@@ -64,7 +64,7 @@ impl Env {
         assert!(out(&o).contains(why), "{args:?}: {}", out(&o));
     }
     fn install(&self, name: &str) {
-        self.ok(&["install", fixture(name).to_str().unwrap()]);
+        self.ok(&["install", "--dmg", fixture(name).to_str().unwrap()]);
     }
     fn installed_data(&self) -> String {
         fs::read_to_string(self.app().join("Contents/Resources/data.txt")).unwrap()
@@ -122,7 +122,7 @@ fn unsuitable_images_are_refused_and_leave_nothing() {
     .into_iter()
     .chain(foreign)
     {
-        e.fails(&["install", dmg.to_str().unwrap()], why);
+        e.fails(&["install", "--dmg", dmg.to_str().unwrap()], why);
         assert!(!e.app().exists() && !e.data("install.json").exists() && !e.data("staging").exists(), "{}", dmg.display());
     }
 }
@@ -131,7 +131,7 @@ fn unsuitable_images_are_refused_and_leave_nothing() {
 fn a_bad_update_keeps_the_installed_version() {
     let e = Env::new();
     e.install("v1.dmg");
-    e.fails(&["install", fixture("tampered.dmg").to_str().unwrap()], "does not match its hash");
+    e.fails(&["install", "--dmg", fixture("tampered.dmg").to_str().unwrap()], "does not match its hash");
     assert_eq!(e.installed_data(), "test data of version 1.0.0");
     e.ok(&["repair"]);
 }
@@ -192,11 +192,11 @@ fn nothing_changes_while_the_container_runs() {
     e.install("v1.dmg");
     fs::write(e.path("fake/running"), "").unwrap();
     let v2 = fixture("v2.dmg");
-    for args in [vec!["install", v2.to_str().unwrap()], vec!["rollback"], vec!["uninstall"], vec!["prefix", "backup"]] {
+    for args in [vec!["install", "--dmg", v2.to_str().unwrap()], vec!["rollback"], vec!["uninstall"], vec!["prefix", "backup"]] {
         e.fails(&args, "is running");
     }
     e.ok(&["stop"]);
-    e.ok(&["install", v2.to_str().unwrap()]);
+    e.ok(&["install", "--dmg", v2.to_str().unwrap()]);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_prefix_whose_applications_directory_is_a_link_is_refused() {
     fs::create_dir(&victim).unwrap();
     fs::remove_dir(e.data("prefix/Applications")).unwrap();
     symlink(&victim, e.data("prefix/Applications")).unwrap();
-    e.fails(&["install", fixture("v1.dmg").to_str().unwrap()], "is not a directory");
+    e.fails(&["install", "--dmg", fixture("v1.dmg").to_str().unwrap()], "is not a directory");
     assert_eq!(fs::read_dir(&victim).unwrap().count(), 0);
 }
 
@@ -355,4 +355,93 @@ fn links_for_other_programs_are_refused_without_echoing_them() {
         assert!(!out(&o).contains("S3CRET"), "{}", out(&o));
         assert!(!e.path("fake/args").exists());
     }
+}
+
+/// Serves `files` with byte ranges, and stops halfway through the body as often as `cuts` says.
+fn serve(files: Vec<(&'static str, Vec<u8>)>, mut cuts: usize) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut req = Vec::new();
+            let mut b = [0; 1];
+            while !req.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+                req.push(b[0]);
+            }
+            let req = String::from_utf8(req).unwrap().to_lowercase();
+            log.lock().unwrap().push(req.clone());
+            let path = req.split(' ').nth(1).unwrap_or("").to_owned();
+            let Some((_, body)) = files.iter().find(|(n, _)| *n == path) else {
+                let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let from: usize = req.split("range: bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+            let part = &body[from..];
+            let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
+            let range = if from > 0 { format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
+            let _ = write!(s, "HTTP/1.1 {status}\r\n{range}Content-Length: {}\r\nConnection: close\r\n\r\n", part.len());
+            let cut = cuts > 0 && path.ends_with(".dmg");
+            if cut {
+                cuts -= 1;
+            }
+            let _ = s.write_all(if cut { &part[..part.len() / 2] } else { part });
+        }
+    });
+    (base, seen)
+}
+
+fn release(version: &str, image: &[u8], sum_of: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    use sha2::Digest;
+    let sum = base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(sum_of));
+    format!(
+        "version: {version}\nfiles:\n  - url: x.zip\n    sha512: x\n    size: 1\n  - url: c.dmg\n    sha512: {sum}\n    size: {}\n",
+        image.len()
+    )
+    .into_bytes()
+}
+
+/// MOCKED: a local server stands in for Canva's release server.
+#[test]
+fn mocked_download_resumes_verifies_and_updates() {
+    use canva_linux::{config::Config, feed::Feed, installer, paths::Paths};
+    let e = Env::new();
+    let h = e.path("home");
+    let paths = Paths { config: h.join("c"), data: h.join("d"), state: h.join("s"), xdg_data: h.join("x") };
+    // The stand-in for Darling gets its directory from a wrapper, because this test runs in-process.
+    let wrapper = e.path("bin/wrapped");
+    fs::write(&wrapper, format!("#!/bin/sh\nFAKE_DIR={} exec {} \"$@\"\n", e.path("fake").display(), fixture("darling").display()))
+        .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Config { darling: Some(wrapper), ..Default::default() };
+    let quiet = |_: &str| {};
+    let (v1, v2) = (fs::read(fixture("v1.dmg")).unwrap(), fs::read(fixture("v2.dmg")).unwrap());
+
+    // interrupted once, then continued with a range request
+    let (base, seen) = serve(vec![("/latest-mac.yml", release("1.0.0", &v1, &v1)), ("/c.dmg", v1.clone())], 1);
+    let feed = Feed::new(&base, false);
+    assert!(feed.install_latest(&paths, &config, &quiet).is_err());
+    assert!(installer::receipt(&paths).is_none());
+    assert_eq!(feed.install_latest(&paths, &config, &quiet).unwrap().unwrap().version, "1.0.0");
+    assert!(seen.lock().unwrap().last().unwrap().contains(&format!("range: bytes={}-", v1.len() / 2)));
+    assert!(!paths.downloads().exists());
+    assert!(feed.install_latest(&paths, &config, &quiet).unwrap().is_none(), "already current");
+
+    // a file that is not the published one is deleted and changes nothing
+    let (base, _) = serve(vec![("/latest-mac.yml", release("2.0.0", &v2, b"other")), ("/c.dmg", v2.clone())], 0);
+    let err = Feed::new(&base, false).install_latest(&paths, &config, &quiet).unwrap_err();
+    assert!(format!("{err:#}").contains("does not match the checksum"), "{err:#}");
+    assert_eq!(fs::read_dir(paths.downloads()).unwrap().count(), 0);
+    assert_eq!(installer::receipt(&paths).unwrap().version, "1.0.0");
+
+    let (base, _) = serve(vec![("/latest-mac.yml", release("2.0.0", &v2, &v2)), ("/c.dmg", v2.clone())], 0);
+    assert_eq!(Feed::new(&base, false).install_latest(&paths, &config, &quiet).unwrap().unwrap().version, "2.0.0");
+    // never back to an older version
+    let (base, _) = serve(vec![("/latest-mac.yml", release("1.0.0", &v1, &v1)), ("/c.dmg", v1)], 0);
+    assert!(Feed::new(&base, false).install_latest(&paths, &config, &quiet).unwrap().is_none());
+    // and never over plain HTTP outside tests
+    assert!(Feed::new(&base, true).latest().is_err());
 }

@@ -23,7 +23,7 @@ pub enum Gpu {
     Software,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub display: Display,
@@ -34,6 +34,14 @@ pub struct Config {
     pub darling: Option<PathBuf>,
     /// Have dyld list every missing symbol of a launch. Slower; for diagnosis.
     pub collect_missing_symbols: bool,
+    /// Look for a new Canva once a day, when the manager opens or Canva closes, and install it.
+    pub auto_update: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { display: Display::Auto, gpu: Gpu::Auto, scale: None, darling: None, collect_missing_symbols: false, auto_update: true }
+    }
 }
 
 impl Config {
