@@ -12,7 +12,8 @@ depends=('7zip' 'desktop-file-utils' 'gcc-libs' 'glib2' 'glibc' 'gtk4' 'hicolor-
 makedepends=('cargo' 'git')
 # Not a hard dependency: the manager can also use a Darling build added from an archive.
 optdepends=('darling: runs the application (or add a build in the manager)'
-            'vulkan-driver: graphics acceleration')
+            'libnotify: tells when Canva could not be started'
+            'xdg-desktop-portal-impl: opens the browser to sign in')
 source=("git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 

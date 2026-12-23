@@ -3,8 +3,8 @@ Version: @VERSION@
 Architecture: amd64
 Maintainer: Mrmariix <248965667+mrmariixx@users.noreply.github.com>
 Installed-Size: @SIZE@
-Depends: @SHLIBS@, 7zip, desktop-file-utils, xdg-utils, python3, hicolor-icon-theme, xdg-desktop-portal, libcairo2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libfuse2t64, libgif7, libgl1, libjpeg-turbo8, libpng16-16t64, libpulse0, libtiff6, libwayland-client0, libwayland-cursor0, libx11-6, libxcursor1, libxext6, libxi6, libxkbcommon0, libxkbfile1, libxrandr2, mesa-vulkan-drivers
-Recommends: dbus-user-session, systemd
+Depends: @SHLIBS@, 7zip, desktop-file-utils, xdg-utils, python3, hicolor-icon-theme, xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-backend, libcairo2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libfuse2t64, libgif7, libgl1, libjpeg-turbo8, libpng16-16t64, libpulse0, libtiff6, libwayland-client0, libwayland-cursor0, libx11-6, libxcursor1, libxext6, libxi6, libxkbcommon0, libxkbfile1, libxrandr2, mesa-vulkan-drivers
+Recommends: dbus-user-session, systemd, libnotify-bin, fonts-noto-color-emoji
 Section: graphics
 Priority: optional
 Homepage: https://github.com/Canva-for-Linux/canva-linux

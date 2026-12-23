@@ -64,7 +64,7 @@ fn entry(program: &str, extensions: &[String]) -> String {
     }
     format!(
         "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Canva\nComment=macOS application running through Darling (unofficial setup)\n\
-         Exec={} run %U\nIcon={LAUNCHER_ID}\nTerminal=false\nCategories=Graphics;\nStartupNotify=false\nMimeType={};\n",
+         Exec={} run %U\nIcon={LAUNCHER_ID}\nTerminal=false\nCategories=Graphics;\nStartupNotify=false\nStartupWMClass=Canva\nMimeType={};\n",
         exec_quote(program),
         types.join(";")
     )
@@ -73,6 +73,11 @@ fn entry(program: &str, extensions: &[String]) -> String {
 fn quiet(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(crate::host::find_program(program)?).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Tells a user who started Canva from the menu, and so sees no terminal, that it failed.
+pub fn notify(text: &str) {
+    quiet("notify-send", &["--app-name=Canva for Linux", &format!("--icon={LAUNCHER_ID}"), "Canva did not start or ended", text]);
 }
 
 /// The program to name in the menu entry: the packaged one when this is it, so that it survives an update.

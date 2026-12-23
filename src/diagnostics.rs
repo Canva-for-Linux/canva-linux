@@ -24,7 +24,7 @@ static RULES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         ("uncaught exception", r"(Terminating app due to uncaught exception.*)"),
         ("no window server", r"(Failed to connect to a window server.*)"),
         ("graphics process failed", r"((?:GPU process (?:exited unexpectedly|isn't usable|launch failed)).*)"),
-        ("Darling cannot start", r"(Cannot mount overlay.*|Cannot open mnt namespace file.*|darlingserver (?:exited|was killed).*)"),
+        ("Darling cannot start", r"(Cannot mount overlay.*|Cannot open mnt namespace file.*|darlingserver (?:exited|was killed).*|darlingserver \d+ is still running.*)"),
         ("crash", r"((?:Segmentation fault|Illegal instruction|Abort trap|Bus error|Trace/BPT trap).*)"),
     ]
     .into_iter()
@@ -95,7 +95,12 @@ pub fn report(paths: &Paths, config: &Config) -> Report {
                 Err(format!("no {arch} libraries"))
             },
         );
-        for w in &s.warnings {
+        // Two of Darling's warnings are expected: there is no prefix before the installation, and the packaged runtime is
+        // root's, for which the launcher sets DARLING_NONROOT.
+        let nonroot = std::env::var_os("DARLING_NONROOT").is_some();
+        let expected =
+            |w: &str| (w.contains("prefix is not writable") && !paths.prefix().exists()) || (w.contains("DARLING_NONROOT=1") && nonroot);
+        for w in s.warnings.iter().filter(|w| !expected(w)) {
             check("Darling warning", Err(w.clone()));
         }
     }
@@ -183,6 +188,7 @@ mod tests {
         for (line, kind) in [
             ("dyld[12]: Library not loaded: /System/Library/Frameworks/X.framework/X", "missing library"),
             ("dyld: Symbol not found: _TickCount", "missing symbol"),
+            ("darlingserver 52 is still running for ~/prefix but its .init.pid is missing", "Darling cannot start"),
             ("*** -[NSWindow foo:]: unrecognized selector sent to instance 0x1", "missing method"),
             ("[1:2:ERROR:gpu_process_host.cc(1)] GPU process exited unexpectedly: exit_code=5", "graphics process failed"),
         ] {

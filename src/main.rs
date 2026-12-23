@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use canva_linux::{config::*, *};
 use clap::{Parser, Subcommand};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -165,6 +166,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     eprintln!("{}: {}", f.kind, f.detail);
                 }
                 eprintln!("Canva ran for {} s. Log: {}", l.seconds.unwrap_or(0), l.log.display());
+                if let (Some(f), false) = (&l.finding, l.exit_code == Some(0) || std::io::stderr().is_terminal()) {
+                    desktop::notify(&redact::redact(&f.detail));
+                }
                 // Canva is closed now, so an update disturbs nobody. A failure is not Canva's and is only mentioned.
                 if l.exit_code == Some(0) && feed::check_due(&paths, &c) {
                     let update = runtime::Runtime::find(&paths, &c)
@@ -277,10 +281,16 @@ fn toml_text(c: &Config) -> Result<String> {
 mod ui;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    let starts_canva = matches!(cli.command, Some(Cmd::Run { .. }));
+    match run(cli) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("canva-linux: {}", redact::redact(&format!("{e:#}")));
+            let text = redact::redact(&format!("{e:#}"));
+            eprintln!("canva-linux: {text}");
+            if starts_canva && !std::io::stderr().is_terminal() {
+                desktop::notify(&text);
+            }
             ExitCode::FAILURE
         }
     }

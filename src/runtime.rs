@@ -176,25 +176,47 @@ impl Runtime {
 
     /// Stops the container of the dedicated prefix. Other prefixes are not affected.
     pub fn shutdown(&self) -> Result<()> {
-        if !self.status()?.container.running {
+        if !self.is_active()? {
             return Ok(());
         }
         let out = self.output(&["shutdown"])?;
         // The container is gone a moment after the command returns.
         for _ in 0..50 {
-            if !self.status()?.container.running {
+            if !self.is_active()? {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
+        if let Some(pid) = self.server() {
+            bail!("Darling did not stop. End its process {pid} (kill {pid}) or restart the computer");
+        }
         bail!("Darling did not stop: {}", crate::redact::redact(String::from_utf8_lossy(&out.stderr).trim()))
+    }
+
+    /// The process that serves this prefix. `darling status` finds it through a file in the prefix, which can be missing.
+    fn server(&self) -> Option<u32> {
+        fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            serves(&fs::read(e.path().join("cmdline")).ok()?, &self.prefix).then_some(pid)
+        })
+    }
+
+    fn is_active(&self) -> Result<bool> {
+        Ok(self.status()?.container.running || self.server().is_some())
     }
 
     /// The prefix is an overlay, so its files may only change while nothing runs in it.
     pub fn require_stopped(&self) -> Result<()> {
-        ensure!(!self.status()?.container.running, "Canva's Darling container is running. Quit Canva and stop it first (canva-linux stop)");
+        ensure!(!self.is_active()?, "Canva's Darling container is running. Quit Canva and stop it first (canva-linux stop)");
         Ok(())
     }
+}
+
+fn serves(cmdline: &[u8], prefix: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let mut args = cmdline.split(|b| *b == 0);
+    args.next().is_some_and(|a| a.rsplit(|b| *b == b'/').next() == Some(b"darlingserver"))
+        && args.next() == Some(prefix.as_os_str().as_bytes())
 }
 
 fn find_launcher(root: &Path) -> Option<PathBuf> {
@@ -324,6 +346,15 @@ mod tests {
     fn names() {
         for (n, ok) in [("nightly-20261223", true), ("..", false), ("current", false), ("a/b", false), ("-x", false), ("", false)] {
             assert_eq!(valid_name(n), ok, "{n}");
+        }
+    }
+
+    #[test]
+    fn the_server_of_a_prefix_is_recognised() {
+        let p = Path::new("/home/a/prefix");
+        assert!(serves(b"darlingserver\0/home/a/prefix\0\x31000\0\x31000\0", p));
+        for other in [&b"darlingserver\0/home/a/.darling\0"[..], b"cat\0/home/a/prefix\0", b"darlingserver", b""] {
+            assert!(!serves(other, p));
         }
     }
 
