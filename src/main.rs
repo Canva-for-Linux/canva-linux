@@ -1,0 +1,252 @@
+use anyhow::{Context, Result};
+use canva_linux::{config::*, *};
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// Installs and runs the macOS Canva app through Darling. Unofficial; not affiliated with Canva or Apple.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Open the manager window (the default)
+    Gui,
+    /// Check a Canva disk image without installing it
+    Inspect {
+        dmg: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install Canva from its macOS disk image, or replace the installed version
+    Install { dmg: PathBuf },
+    /// Start Canva, or hand it links and files
+    Run { targets: Vec<String> },
+    /// Stop Canva's Darling container
+    Stop,
+    /// Verify the installed files and write the menu entries again
+    Repair,
+    /// Go back to the version of Canva that was replaced last
+    Rollback,
+    /// Remove Canva
+    Uninstall {
+        /// Also delete the prefix: the signed-in session and local files in it
+        #[arg(long)]
+        user_data: bool,
+    },
+    /// Back up or restore the prefix
+    #[command(subcommand)]
+    Prefix(PrefixCmd),
+    /// Manage Darling builds
+    #[command(subcommand)]
+    Runtime(RuntimeCmd),
+    /// Change settings; without options, show them
+    Config {
+        #[arg(long, value_parser = ["auto", "wayland", "x11"])]
+        display: Option<String>,
+        #[arg(long, value_parser = ["auto", "software"])]
+        gpu: Option<String>,
+        /// 0.5 to 4, or 0 for what the display reports
+        #[arg(long)]
+        scale: Option<f64>,
+        #[arg(long)]
+        collect_missing_symbols: Option<bool>,
+    },
+    /// Show what works and what does not
+    Diagnose {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PrefixCmd {
+    /// Write a backup. It contains the signed-in session
+    Backup,
+    /// List backups
+    List,
+    /// Replace the prefix with a backup; the present one is moved aside
+    Restore { archive: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum RuntimeCmd {
+    /// List managed builds
+    List,
+    /// Add a build from a tar archive and use it
+    Add {
+        archive: PathBuf,
+        #[arg(long)]
+        name: String,
+    },
+    /// Switch to a build
+    Use { name: String },
+    /// Go back to the build used before
+    Rollback,
+    /// Delete a build that is not in use
+    Remove { name: String },
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let paths = paths::Paths::from_env()?;
+    let say = |m: &str| eprintln!("{m}…");
+    let config = || Config::load(&paths);
+    match cli.command.unwrap_or(Cmd::Gui) {
+        Cmd::Gui => {
+            #[cfg(feature = "gui")]
+            return Ok(ui::run(paths));
+            #[cfg(not(feature = "gui"))]
+            anyhow::bail!("this build has no graphical interface; see canva-linux --help");
+        }
+        Cmd::Inspect { dmg, json } => {
+            let i = installer::inspect(&paths, &dmg, &say)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&i)?);
+            } else {
+                let b = &i.bundle;
+                println!("{} {} (build {})", b.identifier, b.version, b.build);
+                println!("SHA-256        {}", i.sha256);
+                println!("Architectures  {}", b.architectures.join(", "));
+                println!("Requires       macOS {}", b.minimum_macos.as_deref().unwrap_or("?"));
+                if let Some(e) = &b.electron {
+                    println!("Electron       {e}");
+                }
+                println!("Links          {} system libraries", b.system_libraries.len());
+                println!("Signature      {} files intact; claims team {}", b.verified_files, b.claimed_team.as_deref().unwrap_or("(none)"));
+                for n in &i.notes {
+                    println!("Note: {n}");
+                }
+                for p in &i.problems {
+                    println!("Problem: {p}");
+                }
+            }
+            if !i.problems.is_empty() {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        Cmd::Install { dmg } => {
+            let r = installer::install(&paths, &config()?, &dmg, &say)?;
+            println!("Installed Canva {}", r.version);
+        }
+        Cmd::Run { targets } => {
+            let c = config()?;
+            let running = launcher::is_running(&paths);
+            if running {
+                // Without targets this brings the running application to the front.
+                launcher::open(&paths, &c, &targets)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if targets.is_empty() {
+                let l = launcher::launch(&paths, &c, &[])?;
+                if let Some(f) = &l.finding {
+                    eprintln!("{}: {}", f.kind, f.detail);
+                }
+                eprintln!("Canva ran for {} s. Log: {}", l.seconds.unwrap_or(0), l.log.display());
+                return Ok(match l.exit_code {
+                    Some(0) => ExitCode::SUCCESS,
+                    _ => ExitCode::FAILURE,
+                });
+            }
+            launcher::open(&paths, &c, &targets)?;
+        }
+        Cmd::Stop => runtime::Runtime::find(&paths, &config()?)?.shutdown()?,
+        Cmd::Repair => println!("{} files are intact", installer::repair(&paths)?),
+        Cmd::Rollback => println!("Canva {} is installed again", installer::rollback(&paths, &config()?)?.version),
+        Cmd::Uninstall { user_data } => {
+            installer::uninstall(&paths, &config()?, user_data)?;
+            println!("Canva was removed{}", if user_data { "" } else { ". Its prefix was kept" });
+        }
+        Cmd::Prefix(c) => match c {
+            PrefixCmd::Backup => println!("{}", prefix::backup(&paths, &runtime::Runtime::find(&paths, &config()?)?)?.display()),
+            PrefixCmd::List => prefix::backups(&paths).iter().for_each(|b| println!("{}", b.display())),
+            PrefixCmd::Restore { archive } => {
+                if let Some(old) = prefix::restore(&paths, &runtime::Runtime::find(&paths, &config()?)?, &archive)? {
+                    println!("The earlier prefix is now {}", old.display());
+                }
+            }
+        },
+        Cmd::Runtime(c) => {
+            if matches!(c, RuntimeCmd::List) {
+                let (names, current) = runtime::list(&paths);
+                for n in names {
+                    println!("{} {n}", if current.as_deref() == Some(&n) { "*" } else { " " });
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let _lock = paths::Lock::acquire(&paths)?;
+            // The new build must not take over a container that the old one started.
+            if let Ok(r) = runtime::Runtime::find(&paths, &config()?) {
+                r.require_stopped()?;
+            }
+            match c {
+                RuntimeCmd::List => {}
+                RuntimeCmd::Add { archive, name } => runtime::add(&paths, &archive, &name)?,
+                RuntimeCmd::Use { name } => runtime::select(&paths, &name)?,
+                RuntimeCmd::Rollback => println!("Using {}", runtime::rollback(&paths)?),
+                RuntimeCmd::Remove { name } => runtime::remove(&paths, &name)?,
+            }
+        }
+        Cmd::Config { display, gpu, scale, collect_missing_symbols } => {
+            let mut c = config()?;
+            if let Some(d) = display {
+                c.display = match d.as_str() {
+                    "wayland" => Display::Wayland,
+                    "x11" => Display::X11,
+                    _ => Display::Auto,
+                };
+            }
+            if let Some(g) = gpu {
+                c.gpu = if g == "software" { Gpu::Software } else { Gpu::Auto };
+            }
+            if let Some(s) = scale {
+                c.scale = (s != 0.0).then_some(s);
+            }
+            if let Some(m) = collect_missing_symbols {
+                c.collect_missing_symbols = m;
+            }
+            c.save(&paths)?;
+            print!("{}", toml_text(&c)?);
+        }
+        Cmd::Diagnose { json } => {
+            let c = config()?;
+            if json {
+                println!("{}", diagnostics::report_json(&paths, &c));
+            } else {
+                let r = diagnostics::report(&paths, &c);
+                println!(
+                    "{} · {} · {} MiB\n{}\n{}",
+                    r.host.distribution,
+                    r.host.kernel,
+                    r.host.memory_mib,
+                    r.host.cpu,
+                    r.host.gpus.join("\n")
+                );
+                for k in r.checks {
+                    println!("{} {}: {}", if k.ok { "ok  " } else { "FAIL" }, k.name, k.detail);
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn toml_text(c: &Config) -> Result<String> {
+    toml::to_string(c).context("showing the settings")
+}
+
+#[cfg(feature = "gui")]
+mod ui;
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("canva-linux: {}", redact::redact(&format!("{e:#}")));
+            ExitCode::FAILURE
+        }
+    }
+}
