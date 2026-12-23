@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds dist/canva-linux_<version>_amd64.deb from this source and a build of the Darling fork. Run it on Ubuntu 26.04:
-#   sudo apt install cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd
+#   sudo apt install git cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd
 #   packaging/ubuntu/build-deb.sh <Darling runtime, .tar.zst>
 # The same commit, runtime and tools give the same file, byte for byte.
 set -euo pipefail

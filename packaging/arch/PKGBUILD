@@ -25,6 +25,8 @@ prepare() {
 build() {
 	cd "$pkgname"
 	export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+	# no paths of the building machine in the program
+	export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$srcdir=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
 	cargo build --frozen --release
 	# shellcheck disable=SC2086
 	gcc $CPPFLAGS $CFLAGS -std=gnu17 $LDFLAGS -o canva-launcher launcher/canva-launcher.c
