@@ -105,6 +105,11 @@ pub fn install(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// The icon that `install` took from the installed application.
+pub fn icon(paths: &Paths) -> Option<PathBuf> {
+    [512, 256, 1024, 128].iter().map(|s| paths.xdg_data.join(format!("icons/hicolor/{s}x{s}/apps/{LAUNCHER_ID}.png"))).find(|p| p.is_file())
+}
+
 /// Desktop file that receives canva:// links now, if one does.
 pub fn link_handler() -> Option<String> {
     quiet("xdg-mime", &["query", "default", &format!("x-scheme-handler/{CANVA_SCHEME}")]).filter(|s| !s.is_empty())

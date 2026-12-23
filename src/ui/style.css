@@ -1,0 +1,20 @@
+@define-color window_bg_color #14131a;
+@define-color window_fg_color #f3f1f8;
+@define-color view_bg_color #1a1922;
+@define-color headerbar_bg_color #14131a;
+@define-color headerbar_backdrop_color #14131a;
+@define-color card_bg_color #211f2b;
+@define-color dialog_bg_color #262431;
+@define-color popover_bg_color #2b2937;
+@define-color accent_bg_color #7a3fe4;
+@define-color accent_fg_color #ffffff;
+@define-color accent_color #b794ff;
+
+statuspage.compact .icon { -gtk-icon-size: 112px; }
+
+button.suggested-action.pill {
+  padding: 10px 36px;
+  background-image: linear-gradient(100deg, #0a7480, #6a35dd);
+}
+button.suggested-action.pill:hover { background-image: linear-gradient(100deg, #0b7f8c, #7440e6); }
+button.suggested-action.pill:disabled { background-image: none; }

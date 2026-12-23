@@ -5,7 +5,7 @@ use canva_linux::config::{Config, Display, Gpu};
 use canva_linux::diagnostics::{self, Report};
 use canva_linux::paths::{Lock, Paths};
 use canva_linux::runtime::{self, Runtime};
-use canva_linux::{installer, launcher, prefix, redact, APP_ID};
+use canva_linux::{desktop, installer, launcher, prefix, redact, APP_ID};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,14 @@ struct Ui {
 
 pub fn run(paths: Paths) -> ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| {
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        if let Some(d) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    });
     app.connect_activate(move |app| match app.active_window() {
         Some(w) => w.present(),
         None => Ui::build(app, paths.clone()),
@@ -572,11 +580,17 @@ impl Ui {
         let container = r.runtime.as_ref().is_some_and(|s| s.container.running);
         match &r.installed {
             Some(i) => {
+                // Canva's own icon, from the copy the user installed.
+                match desktop::icon(&self.paths).and_then(|f| gtk::gdk::Texture::from_filename(f).ok()) {
+                    Some(t) => self.hero.set_paintable(Some(&t)),
+                    None => self.hero.set_icon_name(Some(APP_ID)),
+                }
                 self.hero.set_title(&format!("Canva {}", glib::markup_escape_text(&i.version)));
                 self.hero.set_description(Some(if running { tr("Running", "In esecuzione") } else { tr("Installed", "Installato") }));
                 self.primary.set_label(if running { tr("Show Canva", "Mostra Canva") } else { tr("Open Canva", "Apri Canva") });
             }
             None => {
+                self.hero.set_icon_name(Some(APP_ID));
                 self.hero.set_title(tr("Canva is not installed", "Canva non è installato"));
                 self.hero.set_description(Some(tr(
                     "Choose the macOS disk image you downloaded from canva.com.",
