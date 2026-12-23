@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita 7zip xdg-utils desktop-file-utils shellcheck gcc pkgconf
+      - run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita 7zip xdg-utils desktop-file-utils shellcheck gcc pkgconf python openssl
       - uses: actions/checkout@v4
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -21,7 +21,49 @@ jobs:
       # Darling and the identity provider are replaced by stand-ins here; see docs/COMPATIBILITY.md.
       - run: cargo test --locked
       - run: desktop-file-validate data/*.desktop
-      - run: shellcheck packaging/install-local.sh tests/fixtures/make.sh tests/fixtures/darling
+      - name: Shell scripts
+        run: >
+          shellcheck packaging/*.sh packaging/ubuntu/build-deb.sh packaging/ubuntu/postinst packaging/ubuntu/postrm
+          tests/fixtures/make.sh tests/fixtures/make-certificates.sh tests/fixtures/darling
+      - name: The launcher, with the address and undefined behaviour sanitizers
+        run: tests/launcher.py
+      # Every descriptor is closed by the end of the process, which the analyzer reports as a leak.
+      - name: Static analysis of the launcher
+        run: gcc -std=gnu17 -O2 -Wall -Wextra -Werror -fanalyzer -Wno-analyzer-fd-leak -o /dev/null launcher/canva-launcher.c
+      - run: packaging/third-party-licenses.py >/dev/null
+
+  distributions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:26.04
+            setup: >
+              apt-get update && apt-get install -y git cargo gcc pkgconf libgtk-4-dev libadwaita-1-dev 7zip
+              desktop-file-utils xdg-utils python3 openssl
+          - image: debian:trixie
+            setup: >
+              echo 'deb http://deb.debian.org/debian trixie-backports main' >/etc/apt/sources.list.d/backports.list &&
+              apt-get update && apt-get install -y git gcc pkgconf libgtk-4-dev libadwaita-1-dev 7zip
+              desktop-file-utils xdg-utils python3 openssl && apt-get install -y -t trixie-backports cargo
+          - image: fedora:44
+            setup: >
+              dnf install -y --setopt=install_weak_deps=False git cargo rust gcc gtk4-devel libadwaita-devel 7zip
+              desktop-file-utils xdg-utils python3 openssl libasan libubsan
+    container: ${{ matrix.image }}
+    steps:
+      - run: ${{ matrix.setup }}
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: tests/launcher.py
+      - name: Install for the current user and remove again
+        run: |
+          export HOME=/root
+          sh packaging/install-local.sh target/debug/canva-linux
+          /root/.local/bin/canva-linux --version
+          sh packaging/uninstall-local.sh
+          test ! -e /root/.local/bin/canva-linux
 
   licenses:
     runs-on: ubuntu-latest
@@ -58,3 +100,31 @@ jobs:
           canva-linux --version
           pacman -R --noconfirm canva-linux
           test ! -e /usr/bin/canva-linux
+
+  ubuntu-package:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    env:
+      RUNTIME: https://github.com/Canva-for-Linux/canva-linux/releases/download/v0.1.1/darling-canva-20261223-1-x86_64.tar.zst
+      RUNTIME_SHA256: b6b5852a52a3801491ffab05587de394a41f1d926e6f7d15641f2602c173b861
+    steps:
+      - run: apt-get update && apt-get install -y git cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd curl
+      - uses: actions/checkout@v4
+      - name: Build it twice; both must be the same file
+        run: |
+          curl -fsSLo /tmp/runtime.tar.zst "$RUNTIME"
+          echo "$RUNTIME_SHA256  /tmp/runtime.tar.zst" | sha256sum -c
+          packaging/ubuntu/build-deb.sh /tmp/runtime.tar.zst
+          mv dist/*.deb /tmp/
+          CARGO_TARGET_DIR=target/second packaging/ubuntu/build-deb.sh /tmp/runtime.tar.zst
+          cmp /tmp/canva-linux_*.deb dist/*.deb
+      - name: Install and purge
+        run: |
+          apt-get install -y ./dist/*.deb
+          canva-linux --version
+          apt-get purge -y canva-linux
+          test ! -e /usr/bin/canva-linux && test ! -e /usr/lib/canva-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-package
+          path: dist/*.deb

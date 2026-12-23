@@ -6,6 +6,9 @@ Source: https://github.com/Canva-for-Linux/canva-linux
 Files: *
 Copyright: 2026 Mrmariix
 License: GPL-3.0-or-later
+Comment:
+ The manager contains Rust libraries under permissive licenses. Their notices
+ are in third-party-licenses.gz next to this file.
 
 Files: usr/lib/canva-linux/runtime/*
 Copyright: Darling Developers

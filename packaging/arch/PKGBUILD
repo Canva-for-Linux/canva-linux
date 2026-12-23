@@ -9,7 +9,7 @@ license=('GPL-3.0-or-later')
 # aws-lc's C objects cannot be linked by rustc when they are built for link-time optimisation
 options=('!lto')
 depends=('7zip' 'desktop-file-utils' 'gcc-libs' 'glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'pango' 'xdg-utils' 'xz')
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'python')
 # Not a hard dependency: the manager can also use a Darling build added from an archive.
 optdepends=('darling: runs the application (or add a build in the manager)'
             'libnotify: tells when Canva could not be started'
@@ -31,6 +31,7 @@ build() {
 	cargo build --frozen --release
 	# shellcheck disable=SC2086
 	gcc $CPPFLAGS $CFLAGS -std=gnu17 $LDFLAGS -o canva-launcher launcher/canva-launcher.c
+	CARGO_NET_OFFLINE=true packaging/third-party-licenses.py >third-party-licenses
 }
 
 check() {
@@ -45,5 +46,6 @@ package() {
 	install -Dm755 canva-launcher "$pkgdir/usr/bin/canva-linux"
 	install -Dm644 data/io.github.canva_for_linux.Manager.desktop -t "$pkgdir/usr/share/applications"
 	install -Dm644 data/io.github.canva_for_linux.Manager.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+	install -Dm644 third-party-licenses -t "$pkgdir/usr/share/licenses/$pkgname"
 	install -Dm644 ./*.md docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
 }

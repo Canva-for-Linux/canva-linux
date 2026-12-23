@@ -14,6 +14,7 @@ menu entry, canva:// link ──► canva-linux run ──► darling shell ─�
 | `feed` | Reads Canva's release list, downloads the image with resume, checks its SHA-512, decides on updates |
 | `dmg` | Checks the UDIF trailer and checksum, unpacks the one application, refuses unsafe paths and links |
 | `codesign` | Compares every sealed file, page and nested bundle with the code signature |
+| `origin` | Checks the certificate chain of the signature up to Apple's root |
 | `bundle` | Reads Info.plist, architectures, linked system libraries, Electron version |
 | `installer` | Install, update, roll back, repair, uninstall, as transactions with a journal |
 | `runtime` | Finds, adds, switches and rolls back Darling builds; `darling status --json` |
@@ -22,6 +23,10 @@ menu entry, canva:// link ──► canva-linux run ──► darling shell ─�
 | `desktop` | Menu entry, icon from the user's own copy, `canva://` handler, file types |
 | `deeplink`, `redact` | Link validation; removal of credentials from text |
 | `diagnostics`, `host` | Checks, hardware, classification of the first failure in a log |
+
+The program `canva-linux` in `PATH` is the [launcher](../launcher/canva-launcher.c), written in C. It starts one small proxy for each
+session and then the manager. The proxy hides two Wayland interfaces from Darling (GPU buffers that compositors refuse, and
+the one that takes shortcuts from the window manager) and signs in to the D-Bus session bus with the real user number.
 
 ## Decisions
 

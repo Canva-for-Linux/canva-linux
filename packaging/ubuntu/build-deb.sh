@@ -22,6 +22,8 @@ strip "$lib/canva-linux"
 install -Dm644 data/io.github.canva_for_linux.Manager.desktop -t "$root/usr/share/applications"
 install -Dm644 data/io.github.canva_for_linux.Manager.svg -t "$root/usr/share/icons/hicolor/scalable/apps"
 install -Dm644 ./*.md docs/*.md -t "$root/usr/share/doc/canva-linux"
+packaging/third-party-licenses.py | gzip -9n > "$work/licenses.gz"
+install -m644 "$work/licenses.gz" "$root/usr/share/doc/canva-linux/third-party-licenses.gz"
 
 tar --no-same-owner -xf "$runtime" -C "$work/r" --strip-components=1
 mv "$work/r" "$lib/runtime"

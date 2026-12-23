@@ -17,6 +17,11 @@ as a company proxy or a virus scanner. If you trust it, add its certificate in t
 **"Darling cannot start a container"** Darling needs its setuid launcher (its packages install it) or user namespaces.
 Check `sysctl kernel.unprivileged_userns_clone`, and `kernel.apparmor_restrict_unprivileged_userns` where AppArmor is used.
 
+**"darlingserver … is still running"** `canva-linux stop`. If that names a process that does not end, end it with `kill` and the
+number shown.
+
+**"it is not proven to come from Canva"** Do not install the file. Download it again with **Install Canva**.
+
 **"Canva's Darling container is running"** Quit Canva, then `canva-linux stop`.
 
 **The window stays empty** On X11 this happens now and then; close Canva and start it again, or use a Wayland session.

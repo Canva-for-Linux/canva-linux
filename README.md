@@ -11,30 +11,13 @@ so large designs can be slow. See [what was tested](docs/COMPATIBILITY.md) and [
 
 ## Install
 
-On Ubuntu 26.04, download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases). It brings
-the Darling runtime with it:
+**Ubuntu 26.04:** download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases) and install it:
 
 ```sh
-sudo apt install ./canva-linux_0.1.1_amd64.deb
+sudo apt install ./canva-linux_0.1.2_amd64.deb
 ```
 
-On Arch Linux and CachyOS:
-
-```sh
-sudo pacman -S --needed base-devel git
-git clone https://github.com/Canva-for-Linux/canva-linux && cd canva-linux/packaging/arch
-makepkg -si
-```
-
-Elsewhere: `cargo build --release` needs Rust 1.92, GTK 4.12 and libadwaita 1.5; at run time also 7-Zip, xdg-utils and
-desktop-file-utils. Then `packaging/install-local.sh` installs it for your user.
-
-You also need the runtime, a build of our Darling fork. Other Darling builds crash. Add the archive in the manager under
-*Manage → Add a Darling build*, or with `canva-linux runtime add darling-canva-….tar.zst --name canva`. It needs no root.
-
-The Ubuntu package is built by `packaging/ubuntu/build-deb.sh` from the manager's Arch package and the runtime archive, both
-on the Releases page. It adds a [launcher](launcher/canva-launcher.c), a small Wayland and D-Bus proxy that lets sign-in links
-open and window manager shortcuts work, and a [fix](patches) for Canva hanging when a design was opened.
+**Arch, CachyOS, Fedora, Debian:** see [Installation](docs/INSTALLATION.md).
 
 ## Use
 
@@ -52,8 +35,10 @@ Everything also works in a terminal: `canva-linux --help`.
 | `canva-linux diagnose` | See what is missing |
 | `canva-linux uninstall` | Remove Canva; `--user-data` also removes the prefix |
 
-[Troubleshooting](docs/TROUBLESHOOTING.md) · [Architecture](docs/ARCHITECTURE.md)
+[Installation](docs/INSTALLATION.md) · [Compatibility](docs/COMPATIBILITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
+[Security](SECURITY.md) · [Legal](LEGAL.md) · [Building](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Contributing](CONTRIBUTING.md)
 
 ## License
 
-GPL-3.0-or-later. Canva is a trademark of its owner, macOS one of Apple Inc.
+GPL-3.0-or-later. Canva is a trademark of its owner, macOS one of Apple Inc. More in [LEGAL](LEGAL.md).
