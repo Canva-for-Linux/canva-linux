@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for the Darling launcher in tests. It runs no macOS code: a test that uses it says nothing about Darling.
+set -eu
+: "${DPREFIX:?}" "${FAKE_DIR:?}"
+case "$1" in
+status)
+	state=none; [ -e "$DPREFIX/.initialized" ] && state=initialized
+	running=false; [ -e "$FAKE_DIR/running" ] && running=true
+	echo "{\"schema\":1,\"darling\":{\"branch\":\"fake\",\"commit\":\"${FAKE_COMMIT:-0}\"},\"mode\":{\"selected\":\"rootless\"},\"prefix\":{\"state\":\"$state\"},\"image\":{\"slices\":[\"x86_64\",\"arm64\"]},\"container\":{\"running\":$running}}" ;;
+prefix)
+	case "$2" in
+	create) mkdir -p "$3/Applications" "$3/Users/me"; : >"$3/.initialized" ;;
+	delete) [ "$3" = --force ]; [ "$4" = "$DPREFIX" ]; rm -rf "$4" ;;
+	esac ;;
+shutdown) rm -f "$FAKE_DIR/running" ;;
+shell)
+	shift
+	for a; do printf '%s\n' "$a"; done >"$FAKE_DIR/args"
+	env >"$FAKE_DIR/env"
+	if [ -e "$FAKE_DIR/output" ]; then cat "$FAKE_DIR/output"; cat "$FAKE_DIR/output" >&2; fi
+	exit "$(cat "$FAKE_DIR/exit" 2>/dev/null || echo 0)" ;;
+esac
