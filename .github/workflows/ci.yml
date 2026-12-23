@@ -21,7 +21,7 @@ jobs:
       # Darling and the identity provider are replaced by stand-ins here; see docs/COMPATIBILITY.md.
       - run: cargo test --locked
       - run: desktop-file-validate data/*.desktop
-      - run: shellcheck tests/fixtures/make.sh tests/fixtures/darling
+      - run: shellcheck packaging/install-local.sh tests/fixtures/make.sh tests/fixtures/darling
 
   licenses:
     runs-on: ubuntu-latest

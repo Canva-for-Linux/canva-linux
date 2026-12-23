@@ -75,6 +75,11 @@ impl Config {
         let mut args = Vec::new();
         if self.gpu == Gpu::Software {
             args.push("--disable-gpu".into());
+        } else {
+            // Darling's Metal compiler does not take the shaders of Chromium's newer renderer ("pointer to array<T, N>"
+            // as a member). With it the GPU process fails three times and Chromium goes on without the GPU. The older
+            // renderer works with the GPU.
+            args.push("--disable-features=SkiaGraphite".into());
         }
         if let Some(s) = self.scale {
             args.push(format!("--force-device-scale-factor={s}"));
@@ -94,6 +99,6 @@ mod tests {
         assert_eq!(c.app_args(), ["--disable-gpu", "--force-device-scale-factor=1.5"]);
         assert!(Config { scale: Some(9.0), ..Default::default() }.check().is_err());
         assert!(toml::from_str::<Config>("typo = 1").is_err());
-        assert!(Config::default().app_args().is_empty());
+        assert_eq!(Config::default().app_args(), ["--disable-features=SkiaGraphite"]);
     }
 }

@@ -46,13 +46,14 @@ fixes that.
 
 ## How Canva signs in
 
-From the application's own code, version 1.130.1:
+Observed with version 1.130.1:
 
-1. Signing in with e-mail and similar flows happen in the application's window, which shows canva.com.
-2. For flows that need the system browser the page calls the application's `ExternalBrowserAuthService`. The application
-   opens a canva.com address in the default browser and waits up to ten minutes.
-3. The browser ends at `canva://sso-request…` or `canva://oauth-request…`. macOS delivers this as an `open-url` event.
+1. The window shows "Log in through browser". There is no form in the application: e-mail, Google, Apple, Microsoft,
+   sign-up, password recovery and multi-factor checks all happen on canva.com in the user's own browser.
+2. The application opens `https://www.canva.com/…/login/transfer` with a PKCE challenge. The link leaves Darling through
+   the host's desktop portal (`org.freedesktop.portal.OpenURI`).
+3. The browser ends at a `canva://` link. The menu entry handles this scheme, and the manager hands the link to the
+   application with the guest's `open`, which macOS programs receive as a `GetURL` Apple event.
+4. The application exchanges the code, using the PKCE secret that never left it.
 
-Step 2 leaves Darling through the desktop portal of the host, which Darling implements for http, https and mailto links.
-Step 3 comes back through the menu entry's `x-scheme-handler/canva`. Which providers use the browser is decided by
-Canva's servers, so it cannot be read from the application.
+Step 2 needs our Darling fork: other versions say that no application opens web links, and Electron then does not try.

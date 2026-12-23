@@ -46,10 +46,10 @@ mod tests {
 
     #[test]
     fn valid_links_are_unchanged() {
-        for l in ["canva://sso-request?code=a%2Fb&state=x+y$'()", "CANVA://oauth-request/a?b=c#d"] {
+        for l in ["canva://sso?code=a%2Fb&state=x+y$'()", "CANVA://oauth/a?b=c#d"] {
             assert_eq!(check(l).unwrap(), l);
         }
-        assert_eq!(action("canva://sso-request?code=1"), "sso-request");
+        assert_eq!(action("canva://sso?code=1"), "sso");
     }
 
     #[test]

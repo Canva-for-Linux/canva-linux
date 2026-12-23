@@ -289,7 +289,9 @@ fn launch_redacts_the_log_and_reports_the_first_failure() {
     assert!(!o.status.success());
     assert!(out(&o).contains("missing symbol: Symbol not found: _Example"), "{}", out(&o));
     assert_eq!(e.guest_args(), ["/Applications/Canva.app/Contents/MacOS/Canva", "--disable-gpu"]);
-    assert!(fs::read_to_string(e.path("fake/env")).unwrap().contains("DARLING_APPKIT_BACKEND=x11"));
+    assert!(fs::read_to_string(e.path("fake/env")).unwrap().contains("DARLING_APPKIT_BACKEND=x11\n"));
+    // the stand-in is not setuid
+    assert!(fs::read_to_string(e.path("fake/env")).unwrap().contains("DARLING_ROOTLESS=1\n"));
     let logs = e.path("home/.local/state/canva-linux/logs");
     let log = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
     let text = fs::read_to_string(&log).unwrap();
@@ -306,8 +308,8 @@ fn mocked_browser_sign_in_returns_its_link() {
     let e = Env::new();
     e.install("v1.dmg");
     let links = [
-        "canva://sso-request?code=S3CRET%2Fx&state=a+b'$(id)&n=1;2",
-        "canva://oauth-request?error=access_denied",
+        "canva://url/login/transfer?code=S3CRET%2Fx&state=a+b'$(id)&n=1;2",
+        "canva://oauth?error=access_denied",
         "canva://external-app-config?token=S3CRET#frag",
     ];
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -328,7 +330,7 @@ fn mocked_browser_sign_in_returns_its_link() {
         let location = answer.lines().find_map(|l| l.strip_prefix("Location: ")).unwrap();
         // what the desktop runs for the registered handler
         let shown = e.ok(&["run", location]);
-        assert_eq!(e.guest_args(), ["/usr/bin/open", "-b", "com.canva.CanvaDesktop", link]);
+        assert_eq!(e.guest_args()[..4], ["/usr/bin/open", "-b", "com.canva.CanvaDesktop", link]);
         assert!(!shown.contains("S3CRET"));
     }
     provider.join().unwrap();

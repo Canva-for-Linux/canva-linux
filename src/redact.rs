@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn secrets_are_removed() {
         for line in [
-            "open canva://sso-request/S3CRET?code=S3CRET&state=x",
+            "open canva://sso/S3CRET?code=S3CRET&state=x",
             "GET https://www.canva.com/login?token=S3CRET#S3CRET",
             "GET https://user:S3CRET@example.com/x",
             "Set-Cookie: CAZ=S3CRET; Secure; HttpOnly",
@@ -71,6 +71,6 @@ mod tests {
         let l = "dyld: Symbol not found: _TickCount Referenced from: /Applications/Canva.app/Contents/MacOS/Canva";
         assert_eq!(redact(l), l);
         assert_eq!(redact("GET https://www.canva.com/login"), "GET https://www.canva.com/login");
-        assert_eq!(redact("open canva://sso-request?code=1"), format!("open canva://sso-request{MASK}"));
+        assert_eq!(redact("open canva://sso?code=1"), format!("open canva://sso{MASK}"));
     }
 }

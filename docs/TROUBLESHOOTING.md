@@ -7,12 +7,20 @@ attached to an issue. The log of each start is in `~/.local/state/canva-linux/lo
 
 **"this Darling is too old"** `darling status --json` is needed, which exists since late 2026.
 
+**"Something went wrong" after "Log in through browser"** Darling is not our fork, or no desktop portal runs
+(`xdg-desktop-portal` with a backend for your desktop).
+
+**A page "couldn't be loaded" with ERR_CERT_AUTHORITY_INVALID** Something between you and Canva replaces certificates, such
+as a company proxy or a virus scanner. If you trust it, add its certificate in the prefix:
+`DPREFIX=~/.local/share/canva-linux/prefix DARLING_ROOTLESS=1 ~/.local/share/canva-linux/runtimes/current/bin/darling shell security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /Volumes/SystemRoot/path/to/ca.pem`
+
 **"Darling cannot start a container"** Darling needs its setuid launcher (its packages install it) or user namespaces.
 Check `sysctl kernel.unprivileged_userns_clone`, and `kernel.apparmor_restrict_unprivileged_userns` where AppArmor is used.
 
 **"Canva's Darling container is running"** Quit Canva, then `canva-linux stop`.
 
-**The window stays empty** Try `canva-linux config --gpu software`, stop Darling and start again. If it helps, the
+**The window stays empty** On X11 this happens now and then; close Canva and start it again, or use a Wayland session.
+Else try `canva-linux config --gpu software`, stop Darling and start again. If it helps, the
 graphics path is at fault; put the log and your driver version in the report.
 
 **Another display backend** `canva-linux config --display x11`, then `canva-linux stop`. The container keeps the

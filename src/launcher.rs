@@ -117,9 +117,22 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     state.running = false;
     state.exit_code = exit.code();
     state.seconds = Some(begin.elapsed().as_secs());
-    state.finding = log.lock().unwrap().finding.take();
+    state.finding = log.lock().unwrap().finding.take().or_else(|| crash(exit.code()));
     write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
     Ok(state)
+}
+
+/// `darling shell` reports a program that a signal ended as 128 plus the signal's number.
+fn crash(code: Option<i32>) -> Option<Finding> {
+    let signal = match code? - 128 {
+        4 => "illegal instruction",
+        5 => "trap",
+        6 => "abort",
+        7 | 10 => "bus error",
+        11 => "invalid memory access",
+        _ => return None,
+    };
+    Some(Finding { kind: "crash".into(), detail: format!("Canva was ended by a crash ({signal})") })
 }
 
 /// Whether the application process exists in the dedicated prefix.
@@ -197,6 +210,12 @@ pub fn open(paths: &Paths, config: &Config, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crashes_are_named() {
+        assert!(crash(Some(139)).unwrap().detail.contains("memory"));
+        assert!([None, Some(0), Some(1), Some(130), Some(143)].into_iter().all(|c| crash(c).is_none()));
+    }
 
     #[test]
     fn arguments() {

@@ -117,7 +117,16 @@ impl Runtime {
     pub fn command(&self) -> Command {
         let mut c = Command::new(&self.launcher);
         c.env("DPREFIX", &self.prefix).stdin(Stdio::null());
+        // A launcher that is not setuid root, such as one from an archive, uses a user namespace only when told to.
+        if !self.setuid() && ["DARLING_ROOTLESS", "DARLING_NONROOT"].iter().all(|v| std::env::var_os(v).is_none()) {
+            c.env("DARLING_ROOTLESS", "1");
+        }
         c
+    }
+
+    fn setuid(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&self.launcher).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0)
     }
 
     pub fn apply_display(&self, c: &mut Command, display: Display) {
@@ -171,8 +180,14 @@ impl Runtime {
             return Ok(());
         }
         let out = self.output(&["shutdown"])?;
-        ensure!(out.status.success() && !self.status()?.container.running, "Darling did not stop; close Canva and try again");
-        Ok(())
+        // The container is gone a moment after the command returns.
+        for _ in 0..50 {
+            if !self.status()?.container.running {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        bail!("Darling did not stop: {}", crate::redact::redact(String::from_utf8_lossy(&out.stderr).trim()))
     }
 
     /// The prefix is an overlay, so its files may only change while nothing runs in it.

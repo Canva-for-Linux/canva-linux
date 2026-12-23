@@ -85,7 +85,14 @@ pub fn report(paths: &Paths, config: &Config) -> Report {
         let arch = crate::bundle::host_arch();
         check(
             "System image",
-            if s.image.slices.iter().any(|a| a == arch) { Ok(s.image.slices.join(", ")) } else { Err(format!("no {arch} libraries")) },
+            if s.image.slices.is_empty() {
+                // Darling lists the parts of universal builds only.
+                Ok("one architecture".into())
+            } else if s.image.slices.iter().any(|a| a == arch) {
+                Ok(s.image.slices.join(", "))
+            } else {
+                Err(format!("no {arch} libraries"))
+            },
         );
         for w in &s.warnings {
             check("Darling warning", Err(w.clone()));
