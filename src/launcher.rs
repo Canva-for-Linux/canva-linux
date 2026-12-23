@@ -1,0 +1,216 @@
+//! Starts the application and hands links and files to it.
+use crate::config::Config;
+use crate::diagnostics::{classify, Finding};
+use crate::paths::{private_dir, write_atomic, Paths};
+use crate::redact::redact;
+use crate::runtime::Runtime;
+use crate::{deeplink, installer, prefix, CANVA_BUNDLE_ID, CANVA_SCHEME};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const GUEST_EXECUTABLE: &str = "/Applications/Canva.app/Contents/MacOS/Canva";
+const GUEST_HOST_ROOT: &str = "/Volumes/SystemRoot";
+const MAX_LOG: u64 = 8 << 20;
+const MAX_LINE: u64 = 64 << 10;
+const KEEP_LOGS: usize = 10;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Launch {
+    pub started_at: u64,
+    pub seconds: Option<u64>,
+    /// None while it runs, or when it was killed by a signal.
+    pub exit_code: Option<i32>,
+    pub running: bool,
+    pub runtime: String,
+    pub log: PathBuf,
+    /// The first known reason for a failure found in the log.
+    pub finding: Option<Finding>,
+}
+
+pub fn last(paths: &Paths) -> Option<Launch> {
+    serde_json::from_slice(&fs::read(paths.last_launch()).ok()?).ok()
+}
+
+/// A bounded log. Every line is redacted before it reaches the disk.
+struct Log {
+    file: fs::File,
+    written: u64,
+    finding: Option<Finding>,
+}
+
+impl Log {
+    fn line(&mut self, raw: &[u8]) {
+        let line = redact(String::from_utf8_lossy(raw).trim_end());
+        if self.finding.is_none() {
+            self.finding = classify(&line);
+        }
+        if self.written < MAX_LOG {
+            self.written += line.len() as u64 + 1;
+            let _ = writeln!(self.file, "{line}");
+            if self.written >= MAX_LOG {
+                let _ = writeln!(self.file, "(log limit reached)");
+            }
+        }
+    }
+}
+
+fn copy(stream: impl Read, log: &Mutex<Log>) {
+    let mut r = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match r.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => log.lock().unwrap().line(&buf),
+        }
+    }
+}
+
+fn prune_logs(paths: &Paths) {
+    let mut logs: Vec<_> = fs::read_dir(paths.logs()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    logs.sort();
+    for old in logs.iter().rev().skip(KEEP_LOGS - 1) {
+        let _ = fs::remove_file(old);
+    }
+}
+
+/// Starts Canva and waits until it ends.
+pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch> {
+    ensure!(installer::receipt(paths).is_some() && paths.installed_app().exists(), "Canva is not installed");
+    let runtime = Runtime::find(paths, config)?;
+    let status = runtime.status()?;
+    private_dir(&paths.logs())?;
+    prune_logs(paths);
+    let started_at = prefix::now();
+    let log_path = paths.logs().join(format!("canva-{started_at}-{}.log", std::process::id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&log_path)?;
+    writeln!(file, "Darling {} from {}", status.version(), redact(&runtime.launcher.display().to_string()))?;
+    let log = Arc::new(Mutex::new(Log { file, written: 0, finding: None }));
+
+    let mut c = runtime.command();
+    runtime.apply_display(&mut c, config.display);
+    c.arg("shell");
+    if config.collect_missing_symbols {
+        c.args(["/usr/bin/env", "DARLING_DYLD_COLLECT_MISSING=/private/tmp/canva-missing-symbols.tsv"]);
+    }
+    c.arg(GUEST_EXECUTABLE).args(config.app_args()).args(extra);
+    let begin = Instant::now();
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("starting Darling")?;
+    let mut state =
+        Launch { started_at, seconds: None, exit_code: None, running: true, runtime: status.version(), log: log_path, finding: None };
+    write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
+
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let l = log.clone();
+    let reader = std::thread::spawn(move || copy(err, &l));
+    copy(out, &log);
+    let _ = reader.join();
+    let exit = child.wait()?;
+    state.running = false;
+    state.exit_code = exit.code();
+    state.seconds = Some(begin.elapsed().as_secs());
+    state.finding = log.lock().unwrap().finding.take();
+    write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
+    Ok(state)
+}
+
+/// Whether the application process exists in the dedicated prefix.
+pub fn is_running(paths: &Paths) -> bool {
+    // Darling runs a guest program as a host process whose command line holds the guest path.
+    let prefix = paths.prefix();
+    fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+            && fs::read(e.path().join("cmdline")).is_ok_and(|c| {
+                c.split(|b| *b == 0).any(|a| a.strip_suffix(GUEST_EXECUTABLE.as_bytes()).is_some_and(|p| !p.ends_with(b"darling")))
+            })
+            && fs::read(e.path().join("environ")).is_ok_and(|v| {
+                v.split(|b| *b == 0).any(|kv| kv.strip_prefix(b"DARLING_PREFIX=").is_some_and(|p| p == prefix.as_os_str().as_bytes()))
+            })
+    })
+}
+
+/// The name a host file has inside Darling.
+fn guest_path(path: &Path) -> Result<String> {
+    let real = path.canonicalize().with_context(|| format!("opening {}", path.display()))?;
+    Ok(format!("{GUEST_HOST_ROOT}{}", real.to_str().context("the file name is not UTF-8")?))
+}
+
+/// What a desktop environment passes for `%U`: links, file URLs or paths.
+pub fn guest_argument(arg: &str) -> Result<String> {
+    if let Some(rest) = arg.strip_prefix("file://") {
+        let path = rest.strip_prefix("localhost").unwrap_or(rest);
+        ensure!(path.starts_with('/'), "only local files can be opened");
+        return guest_path(Path::new(std::ffi::OsStr::from_bytes(&percent_decode(path)?)));
+    }
+    // Anything that looks like one of our links is treated as one, so that no error message repeats it.
+    let ours = arg.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case(CANVA_SCHEME));
+    if ours || arg.contains("://") {
+        return Ok(deeplink::check(arg)?.to_owned());
+    }
+    guest_path(Path::new(arg))
+}
+
+fn percent_decode(s: &str) -> Result<Vec<u8>> {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()).context("malformed file URL")?;
+            ensure!(h != 0, "malformed file URL");
+            out.push(h);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Opens links or files in Canva, through the guest's own open(1), so that the application gets the same event as on
+/// macOS. The bundle identifier is named so that no other program can receive a sign-in link.
+pub fn open(paths: &Paths, config: &Config, args: &[String]) -> Result<()> {
+    ensure!(installer::receipt(paths).is_some(), "Canva is not installed");
+    let targets = args.iter().map(|a| guest_argument(a)).collect::<Result<Vec<_>>>()?;
+    let runtime = Runtime::find(paths, config)?;
+    let mut c = runtime.command();
+    runtime.apply_display(&mut c, config.display);
+    // `darling shell` and not `darling open`: builds without our launcher fix take a link for a missing file.
+    c.args(["shell", "/usr/bin/open", "-b", CANVA_BUNDLE_ID]).args(&targets);
+    let args = config.app_args();
+    if !is_running(paths) && !args.is_empty() {
+        c.arg("--args").args(args);
+    }
+    let out = c.output()?;
+    ensure!(out.status.success(), "Canva did not accept it: {}", redact(String::from_utf8_lossy(&out.stderr).trim()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a b%é.png");
+        fs::write(&f, "").unwrap();
+        let real = f.canonicalize().unwrap();
+        let want = format!("/Volumes/SystemRoot{}", real.display());
+        assert_eq!(guest_argument(f.to_str().unwrap()).unwrap(), want);
+        let url = format!("file://{}", real.display()).replace('%', "%25").replace(' ', "%20").replace('é', "%C3%A9");
+        assert_eq!(guest_argument(&url).unwrap(), want);
+        assert_eq!(guest_argument("canva://sso-request?a=b").unwrap(), "canva://sso-request?a=b");
+        for bad in ["https://example.com", "file://server/x", "/does/not/exist", "file:///a%00"] {
+            assert!(guest_argument(bad).is_err(), "{bad}");
+        }
+    }
+}

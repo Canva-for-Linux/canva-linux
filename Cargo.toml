@@ -1,0 +1,43 @@
+[package]
+name = "canva-linux"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "GPL-3.0-or-later"
+description = "Unofficial manager that installs and runs the macOS Canva app on Linux through Darling"
+repository = "https://github.com/Canva-for-Linux/canva-linux"
+
+[features]
+default = ["gui"]
+gui = ["dep:adw", "dep:gtk", "dep:async-channel"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+flate2 = "1"
+goblin = { version = "0.10", default-features = false, features = ["std", "mach32", "mach64", "endian_fd"] }
+hex = "0.4"
+plist = "1"
+regex = "1"
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+toml = "0.9"
+xz2 = "0.1"
+zstd = "0.13"
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+async-channel = { version = "2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
