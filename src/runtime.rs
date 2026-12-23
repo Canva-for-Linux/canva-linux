@@ -298,6 +298,8 @@ pub(crate) fn unpack_tar(reader: impl Read, dir: &Path) -> Result<()> {
         let path = e.path()?.into_owned();
         ensure!(e.unpack_in(dir).context("the archive is damaged")?, "unsafe path in archive: {}", path.display());
     }
+    // The archive ends before the compressed file does. Its checksum is at the very end and is only compared when read.
+    std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).context("the archive is damaged")?;
     Ok(())
 }
 

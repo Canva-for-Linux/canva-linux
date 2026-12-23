@@ -246,12 +246,17 @@ fn backup_and_restore() {
     assert_eq!(fs::read_to_string(&session).unwrap(), "first");
     assert_eq!(mode(&e.data("prefix")), 0o700);
     e.ok(&["repair"]);
-    let mut d = fs::read(&archive).unwrap();
-    let mid = d.len() / 2;
-    d[mid] ^= 0xff;
-    fs::write(&archive, d).unwrap();
+    // Wherever it is damaged, also in its checksum at the end, it is refused and changes nothing.
+    let good = fs::read(&archive).unwrap();
+    for at in (0..good.len()).step_by(good.len() / 40).chain([good.len() - 1]) {
+        let mut d = good.clone();
+        d[at] ^= 0xff;
+        fs::write(&archive, d).unwrap();
+        e.fails(&["prefix", "restore", &archive], "");
+        assert_eq!(fs::read_to_string(&session).unwrap(), "first", "{at}");
+    }
+    fs::write(&archive, &good[..good.len() - 4]).unwrap();
     e.fails(&["prefix", "restore", &archive], "damaged");
-    assert_eq!(fs::read_to_string(&session).unwrap(), "first");
 }
 
 fn runtime_archive(e: &Env, commit: &str) -> PathBuf {
