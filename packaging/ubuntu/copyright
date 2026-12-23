@@ -1,0 +1,32 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Canva for Linux
+Upstream-Contact: Mrmariix <248965667+mrmariixx@users.noreply.github.com>
+Source: https://github.com/Canva-for-Linux/canva-linux
+
+Files: *
+Copyright: 2026 Mrmariix
+License: GPL-3.0-or-later
+
+Files: usr/lib/canva-linux/runtime/*
+Copyright: Darling Developers
+License: GPL-3.0
+Comment:
+ A build of Darling with changes for Canva. Its source is at
+ https://github.com/Canva-for-Linux/darling-canva and its license in
+ usr/lib/canva-linux/runtime/LICENSE; the parts it is made of keep the
+ licenses named in the source. One library was changed after the build; the
+ change is patches/0001-linux-build-the-epoll-text-only-when-debugging.patch
+ in the source of this package.
+
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ On Debian systems, the full text of the GNU General Public License version 3
+ is in /usr/share/common-licenses/GPL-3.
+
+License: GPL-3.0
+ On Debian systems, the full text of the GNU General Public License version 3
+ is in /usr/share/common-licenses/GPL-3.

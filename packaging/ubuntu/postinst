@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -x /usr/sbin/apparmor_parser ] && [ -d /sys/kernel/security/apparmor ]; then
+	apparmor_parser -r -T -W /etc/apparmor.d/canva-linux ||
+		echo "canva-linux: the AppArmor profile was not loaded; Canva may not start until the next boot" >&2
+fi

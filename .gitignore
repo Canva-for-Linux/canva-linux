@@ -6,3 +6,4 @@
 *.log
 # Never commit Canva software
 Canva*.dmg
+/dist/

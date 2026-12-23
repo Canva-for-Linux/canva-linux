@@ -6,10 +6,17 @@ it, installs it into a prefix of its own, keeps it up to date and starts it.
 
 **Unofficial.** Not made, endorsed or supported by Canva or Apple. It contains no Canva software.
 
-**Early.** Canva starts, shows its sign-in page and opens your browser for it. What comes after signing in has not been
-tested by us yet. See [what was tested](docs/COMPATIBILITY.md) and [what to know before you sign in](SECURITY.md).
+**Early.** Signing in, staying signed in after a restart and opening designs work. Canva draws without the graphics card,
+so large designs can be slow. See [what was tested](docs/COMPATIBILITY.md) and [what to know before you sign in](SECURITY.md).
 
 ## Install
+
+On Ubuntu 26.04, download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases). It brings
+the Darling runtime with it:
+
+```sh
+sudo apt install ./canva-linux_0.1.1_amd64.deb
+```
 
 On Arch Linux and CachyOS:
 
@@ -24,6 +31,10 @@ desktop-file-utils. Then `packaging/install-local.sh` installs it for your user.
 
 You also need the runtime, a build of our Darling fork. Other Darling builds crash. Add the archive in the manager under
 *Manage → Add a Darling build*, or with `canva-linux runtime add darling-canva-….tar.zst --name canva`. It needs no root.
+
+The Ubuntu package is built by `packaging/ubuntu/build-deb.sh` from the manager's Arch package and the runtime archive, both
+on the Releases page. It adds a [launcher](launcher/canva-launcher.c), a small Wayland and D-Bus proxy that lets sign-in links
+open and window manager shortcuts work, and a [fix](patches) for Canva hanging when a design was opened.
 
 ## Use
 

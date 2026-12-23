@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -x /usr/sbin/apparmor_parser ] && [ -d /sys/kernel/security/apparmor ]; then
+	echo "profile canva-linux-darling {}" | apparmor_parser -R >/dev/null 2>&1 || true
+fi

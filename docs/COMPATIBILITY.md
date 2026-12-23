@@ -8,6 +8,20 @@ Hyprland, KDE and real GPUs have **not** been tested.
 PASS: run with the real application. MOCKED: run, but a stand-in took the place of Darling, the browser or a server.
 BLOCKED: cannot be tested here. NOT TESTED: could be, and was not.
 
+## Version 0.1.1, with an account
+
+Tested later the same day, with the launcher and the runtime fix of the Ubuntu package. The tables further down are from before.
+
+| | Result | |
+|---|---|---|
+| Sign-in through the browser | PASS | CachyOS, Hyprland |
+| Still signed in after closing Canva, and after stopping the container | PASS | CachyOS, Hyprland |
+| Opening designs | PASS | 21 of 21; without the fix, Canva hung in 5 of 57 |
+| Installing, starting up to the sign-in page, and purging the `.deb` | PASS | Ubuntu 26.04 in a container |
+| The `.deb` on a full Ubuntu 26.04 desktop, with AppArmor on | NOT TESTED | |
+| **Install Canva** in the Ubuntu package | NOT TESTED | |
+| Export, upload, drag and drop, clipboard | NOT TESTED | |
+
 ## Application
 
 | | Result | |

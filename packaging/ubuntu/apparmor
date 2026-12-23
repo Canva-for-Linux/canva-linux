@@ -1,0 +1,9 @@
+# Ubuntu lets only programs with a profile make user namespaces. Darling needs one for its container.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile canva-linux-darling /usr/lib/canva-linux/runtime/bin/{darling,darlingserver} flags=(unconfined) {
+  userns,
+
+  include if exists <local/canva-linux>
+}

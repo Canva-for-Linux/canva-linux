@@ -1,0 +1,17 @@
+Package: canva-linux
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Mrmariix <248965667+mrmariixx@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: @SHLIBS@, 7zip, desktop-file-utils, xdg-utils, python3, hicolor-icon-theme, xdg-desktop-portal, libcairo2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libfuse2t64, libgif7, libgl1, libjpeg-turbo8, libpng16-16t64, libpulse0, libtiff6, libwayland-client0, libwayland-cursor0, libx11-6, libxcursor1, libxext6, libxi6, libxkbcommon0, libxkbfile1, libxrandr2, mesa-vulkan-drivers
+Recommends: dbus-user-session, systemd
+Section: graphics
+Priority: optional
+Homepage: https://github.com/Canva-for-Linux/canva-linux
+Description: run the macOS Canva app on Linux (unofficial)
+ Downloads Canva's own macOS application from Canva's server, checks it,
+ installs it for your user and runs it through Darling, which is included.
+ You sign in on canva.com in your browser, and stay signed in.
+ .
+ Not made, endorsed or supported by Canva or Apple. This package contains
+ no Canva software.
