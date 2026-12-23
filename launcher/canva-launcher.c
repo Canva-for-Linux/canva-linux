@@ -27,9 +27,6 @@
 #ifndef MANAGER
 #define MANAGER "/usr/lib/canva-linux/canva-linux"
 #endif
-#ifndef TOOLS
-#define TOOLS "/usr/lib/canva-linux/bin"
-#endif
 #ifndef RUNTIME
 #define RUNTIME "/usr/lib/canva-linux/runtime"
 #endif
@@ -540,7 +537,10 @@ static void link_runtime(void)
  * canva:// link of the sign-in would not come back. */
 static void fix_menu_entry(void)
 {
-    static const char bad[] = "\nExec=\"canva-linux\" run", good[] = "\nExec=canva-linux run";
+    /* what earlier versions wrote; the second one also went past this launcher */
+    static const char *const old[] = {"\nExec=\"canva-linux\" run", "\nExec=\"" MANAGER "\" run"};
+    static const char good[] = "\nExec=canva-linux run";
+    const char *bad = old[0];
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     char p[3400], t[3410], buf[16384], *at;
     int n = data && *data == '/'
@@ -554,19 +554,21 @@ static void fix_menu_entry(void)
     size_t len = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
     buf[len] = 0;
-    if (len == sizeof buf - 1 || !(at = strstr(buf, bad)))
+    if (len == sizeof buf - 1)
+        return;
+    if (!(at = strstr(buf, bad)) && !(at = strstr(buf, bad = old[1])))
         return;
     snprintf(t, sizeof t, "%s.new", p);
     if (!(f = fopen(t, "we")))
         return;
-    fprintf(f, "%.*s%s%s", (int)(at - buf), buf, good, at + sizeof bad - 1);
+    fprintf(f, "%.*s%s%s", (int)(at - buf), buf, good, at + strlen(bad));
     if (fclose(f) || rename(t, p))
         unlink(t);
 }
 
 int main(int argc, char **argv)
 {
-    char self[4096], path[8192];
+    char self[4096];
     ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     if (n < 0)
         return perror("/proc/self/exe"), 1;
@@ -574,9 +576,7 @@ int main(int argc, char **argv)
     find_servers();
     if (argc == 2 && !strcmp(argv[1], "--proxy"))
         return serve();
-    const char *old = getenv("PATH");
-    snprintf(path, sizeof path, "%s:%s", TOOLS, old && *old ? old : "/usr/local/bin:/usr/bin:/bin");
-    setenv("PATH", path, 1);
+    setenv("CANVA_LINUX_LAUNCHER", self, 1); /* what menu entries have to start */
     if (getuid()) {
         link_runtime();
         fix_menu_entry();

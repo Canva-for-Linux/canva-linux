@@ -77,7 +77,8 @@ fn quiet(program: &str, args: &[&str]) -> Option<String> {
 
 /// The program to name in the menu entry: the packaged one when this is it, so that it survives an update.
 fn program() -> Result<PathBuf> {
-    let me = std::env::current_exe()?;
+    let launcher = std::env::var_os("CANVA_LINUX_LAUNCHER").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+    let me = launcher.map_or_else(std::env::current_exe, Ok)?;
     // In a package the launcher is called canva-linux, and starts this program. Without it Canva would close at once on
     // some compositors.
     Ok(if PACKAGED.iter().any(|p| me == Path::new(p)) { "canva-linux".into() } else { me })

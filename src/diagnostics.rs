@@ -6,6 +6,7 @@ use crate::runtime::Runtime;
 use crate::{desktop, installer, launcher, LAUNCHER_ID};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +103,19 @@ pub fn report(paths: &Paths, config: &Config) -> Report {
         "7-Zip",
         ["7z", "7zz", "7za"].iter().find_map(|n| find_program(n)).map(|p| p.display().to_string()).ok_or("not found; install 7zip".into()),
     );
+    check(
+        "xdg-utils",
+        match ["xdg-mime", "xdg-open"].iter().find(|n| find_program(n).is_none()) {
+            None => Ok("installed".into()),
+            Some(n) => Err(format!("{n} not found; sign-in links cannot be set up without it")),
+        },
+    );
+    check("User namespaces", namespaces(|p| std::fs::read_to_string(p).ok(), Path::new(APPARMOR_PROFILE).exists()));
+    let portals = std::fs::read_dir("/usr/share/xdg-desktop-portal/portals").map_or(0, |d| d.count());
+    check(
+        "Desktop portal",
+        if portals > 0 { Ok("installed".into()) } else { Err("no portal backend; Canva cannot open the browser to sign in".into()) },
+    );
     check("Display", if host.session == "none" { Err("no Wayland or X11 session".into()) } else { Ok(host.session.clone()) });
     check(
         "Vulkan drivers",
@@ -129,6 +143,22 @@ pub fn report(paths: &Paths, config: &Config) -> Report {
     }
 }
 
+const APPARMOR_PROFILE: &str = "/etc/apparmor.d/canva-linux";
+
+/// Whether an ordinary user may make the namespaces that Darling needs when it is not setuid root.
+fn namespaces(read: impl Fn(&str) -> Option<String>, profile: bool) -> Result<String, String> {
+    let is = |file: &str, value: &str| read(&format!("/proc/sys/{file}")).is_some_and(|v| v.trim() == value);
+    if is("kernel/unprivileged_userns_clone", "0") {
+        Err("turned off (sysctl kernel.unprivileged_userns_clone=0)".into())
+    } else if is("user/max_user_namespaces", "0") {
+        Err("turned off (sysctl user.max_user_namespaces=0)".into())
+    } else if is("kernel/apparmor_restrict_unprivileged_userns", "1") && !profile {
+        Err(format!("AppArmor restricts them and {APPARMOR_PROFILE} is missing"))
+    } else {
+        Ok("allowed".into())
+    }
+}
+
 /// The report as JSON, without credentials and with the home directory shortened.
 pub fn report_json(paths: &Paths, config: &Config) -> String {
     redact(&serde_json::to_string_pretty(&report(paths, config)).unwrap_or_default())
@@ -137,6 +167,16 @@ pub fn report_json(paths: &Paths, config: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn namespace_restrictions_are_named() {
+        let with = |file: &'static str, value: &'static str| move |p: &str| p.ends_with(file).then(|| format!("{value}\n"));
+        assert!(namespaces(|_| None, false).is_ok());
+        assert!(namespaces(with("unprivileged_userns_clone", "0"), true).is_err());
+        assert!(namespaces(with("max_user_namespaces", "0"), true).is_err());
+        assert!(namespaces(with("apparmor_restrict_unprivileged_userns", "1"), false).is_err());
+        assert!(namespaces(with("apparmor_restrict_unprivileged_userns", "1"), true).is_ok());
+    }
 
     #[test]
     fn known_failures() {

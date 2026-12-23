@@ -1,19 +1,27 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds dist/canva-linux_<version>_amd64.deb. Run it on Ubuntu 26.04 with gcc, dpkg-dev, python3 and zstd:
-#   packaging/ubuntu/build-deb.sh <package of the manager, .pkg.tar.gz> <Darling runtime, .tar.zst>
+# Builds dist/canva-linux_<version>_amd64.deb from this source and a build of the Darling fork. Run it on Ubuntu 26.04:
+#   sudo apt install cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd
+#   packaging/ubuntu/build-deb.sh <Darling runtime, .tar.zst>
+# The same commit, runtime and tools give the same file, byte for byte.
 set -euo pipefail
-manager=$(realpath "$1") runtime=$(realpath "$2")
+runtime=$(realpath "$1")
 cd "$(dirname "$(realpath "$0")")/../.."
-version=$(cat packaging/ubuntu/version)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -c safe.directory='*' log -1 --format=%ct)}
+export SOURCE_DATE_EPOCH
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/root lib=$work/root/usr/lib/canva-linux
-mkdir -p "$work/m" "$work/r" "$lib/bin" "$root/usr/bin" "$root/usr/share" "$root/DEBIAN" "$root/etc/apparmor.d" dist
+mkdir -p "$work/r" "$lib" "$root/usr/bin" "$root/DEBIAN" "$root/etc/apparmor.d" dist
 
-tar -xf "$manager" -C "$work/m" usr
-install -m755 "$work/m/usr/bin/canva-linux" "$lib/canva-linux"
-cp -r "$work/m/usr/share/"{applications,icons,doc} "$root/usr/share/"
+# no paths of the building machine in the program
+RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo" cargo build --release --locked
+install -m755 "${CARGO_TARGET_DIR:-target}/release/canva-linux" "$lib/canva-linux"
+strip "$lib/canva-linux"
+install -Dm644 data/io.github.canva_for_linux.Manager.desktop -t "$root/usr/share/applications"
+install -Dm644 data/io.github.canva_for_linux.Manager.svg -t "$root/usr/share/icons/hicolor/scalable/apps"
+install -Dm644 ./*.md docs/*.md -t "$root/usr/share/doc/canva-linux"
 
 tar --no-same-owner -xf "$runtime" -C "$work/r" --strip-components=1
 mv "$work/r" "$lib/runtime"
@@ -21,11 +29,10 @@ patches/fix-runtime.py "$lib/runtime/libexec/darling/usr/lib/system/libsystem_ke
 
 gcc -std=gnu17 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -s \
 	-o "$root/usr/bin/canva-linux" launcher/canva-launcher.c
-install -m755 launcher/7z "$lib/bin/7z"
 install -m644 packaging/ubuntu/apparmor "$root/etc/apparmor.d/canva-linux"
 install -m644 packaging/ubuntu/copyright "$root/usr/share/doc/canva-linux/copyright"
 printf 'canva-linux (%s) resolute; urgency=medium\n\n  * Release %s.\n\n -- Mrmariix <248965667+mrmariixx@users.noreply.github.com>  %s\n' \
-	"$version" "$version" "$(date -R)" | gzip -9n > "$root/usr/share/doc/canva-linux/changelog.gz"
+	"$version" "$version" "$(date -uRd "@$SOURCE_DATE_EPOCH")" | gzip -9n > "$root/usr/share/doc/canva-linux/changelog.gz"
 chmod -R u+rwX,go+rX,go-w "$root"
 
 mkdir -p "$work/s/debian"
@@ -37,4 +44,5 @@ sed "s|@VERSION@|$version|; s|@SIZE@|$(du -sk --exclude=DEBIAN "$root" | cut -f1
 install -m755 packaging/ubuntu/postinst packaging/ubuntu/postrm "$root/DEBIAN/"
 echo /etc/apparmor.d/canva-linux > "$root/DEBIAN/conffiles"
 (cd "$root" && find . -type f -not -path './DEBIAN/*' -printf '%P\0' | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+find "$root" -exec touch -hd "@$SOURCE_DATE_EPOCH" {} +
 dpkg-deb --root-owner-group -Zzstd -z19 --build "$root" "dist/canva-linux_${version}_amd64.deb"

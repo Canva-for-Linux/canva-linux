@@ -6,6 +6,7 @@
 
 Only the build with the SHA-256 below is changed; one already changed is left alone."""
 import hashlib
+import os
 import struct
 import sys
 
@@ -26,5 +27,9 @@ for start in DUMPS:
     data[start:start + 8] = b"\x48\x8d\x05" + struct.pack("<i", NULL_TEXT - start - 7) + b"\xc3"
 if hashlib.sha256(data).hexdigest() != AFTER:
     sys.exit(f"{path}: unexpected result, left unchanged")
-with open(path, "wb") as f:
+# a new file, so that an interruption cannot leave half of one
+temporary = path + ".new"
+with open(temporary, "wb") as f:
     f.write(data)
+os.chmod(temporary, os.stat(path).st_mode & 0o777)
+os.replace(temporary, path)
