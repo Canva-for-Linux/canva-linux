@@ -110,7 +110,16 @@ pub fn restore(paths: &Paths, runtime: &Runtime, archive: &Path) -> Result<Optio
         let new = tmp.join("prefix");
         ensure!(fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir()), "this is not a prefix backup");
         let prefix = paths.prefix();
-        let aside = prefix.exists().then(|| paths.data.join(format!("prefix-replaced-{}", now())));
+        let aside = prefix.exists().then(|| {
+            let mut stamp = now();
+            loop {
+                let dir = paths.data.join(format!("prefix-replaced-{stamp}"));
+                if fs::symlink_metadata(&dir).is_err() {
+                    return dir;
+                }
+                stamp += 1;
+            }
+        });
         if let Some(a) = &aside {
             fs::rename(&prefix, a)?;
         }

@@ -142,9 +142,14 @@ impl Lock {
     pub fn acquire(paths: &Paths) -> Result<Self> {
         private_dir(&paths.data)?;
         let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock())?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| anyhow::anyhow!("another canva-linux operation is in progress"))?;
-        Ok(Self(file))
+        // A program that another thread is just starting shares the lock for a moment, so one refusal means nothing.
+        for _ in 0..20 {
+            if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok() {
+                return Ok(Self(file));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        bail!("another canva-linux operation is in progress")
     }
 }
 
@@ -158,6 +163,21 @@ mod tests {
         for bad in ["", "/etc/passwd", "../x", "a/../../x", "a\nb", "a\0b"] {
             assert!(check_relative(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_lock_waits_a_moment_and_then_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        let paths = Paths { config: p("c"), data: p("d"), state: p("s"), xdg_data: p("x") };
+        let held = Lock::acquire(&paths).unwrap();
+        assert!(Lock::acquire(&paths).is_err());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(Lock::acquire(&paths).is_ok());
+        release.join().unwrap();
     }
 
     #[test]

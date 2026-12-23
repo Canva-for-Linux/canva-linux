@@ -239,7 +239,10 @@ fn backup_and_restore() {
     let archive = e.ok(&["prefix", "backup"]).trim().to_owned();
     assert_eq!(mode(Path::new(&archive)), 0o600);
     fs::write(&session, "second").unwrap();
-    e.ok(&["prefix", "restore", &archive]);
+    // more often than once a second
+    for _ in 0..3 {
+        e.ok(&["prefix", "restore", &archive]);
+    }
     assert_eq!(fs::read_to_string(&session).unwrap(), "first");
     assert_eq!(mode(&e.data("prefix")), 0o700);
     e.ok(&["repair"]);
