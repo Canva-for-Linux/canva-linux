@@ -24,6 +24,10 @@ pub struct Bundle {
     pub claimed_identifier: String,
     pub claimed_team: Option<String>,
     pub adhoc_signed: bool,
+    /// The team that Apple's certificates prove to be the signer.
+    pub verified_team: Option<String>,
+    /// Why there is none.
+    pub signer_problem: Option<String>,
     pub verified_files: usize,
     pub unsealed_files: Vec<String>,
 }
@@ -119,6 +123,11 @@ impl Bundle {
         self.claimed_identifier = seal.identifier;
         self.claimed_team = seal.team_id;
         self.adhoc_signed = seal.adhoc;
+        match seal.signer {
+            Some(Ok(t)) => self.verified_team = Some(t),
+            Some(Err(e)) => self.signer_problem = Some(e),
+            None => {}
+        }
         self.verified_files = seal.checked_files;
         self.unsealed_files = seal.unsealed.iter().map(|p| p.strip_prefix(app).unwrap_or(p).display().to_string()).collect();
         self

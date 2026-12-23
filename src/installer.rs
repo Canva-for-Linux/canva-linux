@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::dmg::Image;
 use crate::paths::{private_dir, remove_if_exists, write_atomic, Lock, Paths};
 use crate::runtime::Runtime;
-use crate::{desktop, prefix, CANVA_BUNDLE_ID, CANVA_SCHEME};
+use crate::{desktop, prefix, CANVA_BUNDLE_ID, CANVA_SCHEME, CANVA_TEAM_ID};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -47,7 +47,15 @@ pub struct Inspection {
 
 pub type Progress<'a> = &'a dyn Fn(&str);
 
-fn judge(b: &Bundle) -> (Vec<String>, Vec<String>) {
+/// Whether an image may be installed whose signer is not proven to be Canva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signer {
+    MustBeCanva,
+    /// The user vouches for the file.
+    Any,
+}
+
+fn judge(b: &Bundle, signer: Signer) -> (Vec<String>, Vec<String>) {
     let (mut problems, mut notes) = (Vec::new(), Vec::new());
     if b.identifier != CANVA_BUNDLE_ID {
         problems.push(format!("this is {}, not Canva ({CANVA_BUNDLE_ID})", b.identifier));
@@ -58,8 +66,14 @@ fn judge(b: &Bundle) -> (Vec<String>, Vec<String>) {
     if b.claimed_identifier != b.identifier {
         problems.push("its signature belongs to another application".into());
     }
-    if b.adhoc_signed {
-        notes.push("It is not signed by a developer. Only install it if you know where it comes from.".into());
+    if b.verified_team.as_deref() != Some(CANVA_TEAM_ID) {
+        let why = match (&b.verified_team, &b.signer_problem) {
+            (Some(t), _) => format!("it is signed by the team {t}"),
+            (None, Some(e)) => e.clone(),
+            (None, None) => "unknown signer".into(),
+        };
+        let text = format!("it is not proven to come from Canva ({why})");
+        if signer == Signer::MustBeCanva { &mut problems } else { &mut notes }.push(text);
     }
     if !b.unsealed_files.is_empty() {
         problems.push(format!("{} files are not covered by its signature, such as {}", b.unsealed_files.len(), b.unsealed_files[0]));
@@ -70,7 +84,7 @@ fn judge(b: &Bundle) -> (Vec<String>, Vec<String>) {
     (problems, notes)
 }
 
-fn unpack(paths: &Paths, dmg: &Path, progress: Progress) -> Result<(Inspection, PathBuf)> {
+fn unpack(paths: &Paths, dmg: &Path, signer: Signer, progress: Progress) -> Result<(Inspection, PathBuf)> {
     progress("Checking the disk image");
     let image = Image::open(dmg)?;
     progress("Unpacking");
@@ -78,14 +92,14 @@ fn unpack(paths: &Paths, dmg: &Path, progress: Progress) -> Result<(Inspection, 
     let app = image.extract_app(&paths.staging())?;
     progress("Verifying the application");
     let bundle = Bundle::read(&app)?.with_seal(codesign::verify(&app)?, &app);
-    let (problems, notes) = judge(&bundle);
+    let (problems, notes) = judge(&bundle, signer);
     Ok((Inspection { sha256: image.sha256, size: image.size, bundle, problems, notes }, app))
 }
 
 /// Reads a disk image without installing it.
 pub fn inspect(paths: &Paths, dmg: &Path, progress: Progress) -> Result<Inspection> {
     let _lock = Lock::acquire(paths)?;
-    let r = unpack(paths, dmg, progress).map(|(i, _)| i);
+    let r = unpack(paths, dmg, Signer::MustBeCanva, progress).map(|(i, _)| i);
     let _ = remove_if_exists(&paths.staging());
     r
 }
@@ -104,13 +118,13 @@ fn applications(paths: &Paths) -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn install(paths: &Paths, config: &Config, dmg: &Path, progress: Progress) -> Result<Receipt> {
+pub fn install(paths: &Paths, config: &Config, dmg: &Path, signer: Signer, progress: Progress) -> Result<Receipt> {
     let runtime = Runtime::find(paths, config)?;
     let _lock = Lock::acquire(paths)?;
     recover(paths)?;
     runtime.require_stopped()?;
     let result = (|| {
-        let (found, staged) = unpack(paths, dmg, progress)?;
+        let (found, staged) = unpack(paths, dmg, signer, progress)?;
         ensure!(found.problems.is_empty(), "This disk image cannot be installed: {}", found.problems.join("; "));
         progress("Preparing the Darling prefix");
         runtime.create_prefix()?;
@@ -181,11 +195,12 @@ pub fn recover(paths: &Paths) -> Result<bool> {
     let target = paths.installed_app();
     let committed = receipt(paths).as_ref() == Some(&journal.receipt) && target.exists();
     if !committed {
+        let nothing_before = journal.kept.is_none();
         if let Some(kept) = journal.kept.filter(|k| k.starts_with(paths.versions()) && k.exists()) {
             remove_if_exists(&target)?;
             fs::rename(kept, &target)?;
-        } else if receipt(paths).is_none() {
-            // A first installation that did not finish.
+        } else if nothing_before {
+            // There was no application before, so what is there now is from the unfinished installation.
             remove_if_exists(&target)?;
         }
     }
@@ -225,10 +240,14 @@ pub fn repair(paths: &Paths) -> Result<usize> {
     Ok(seal.checked_files)
 }
 
-/// Removes Canva. With `user_data`, also the prefix with the signed-in session; backups always stay.
-pub fn uninstall(paths: &Paths, config: &Config, user_data: bool) -> Result<()> {
+/// Removes Canva. With `user_data`, also the prefix with the signed-in session. Returns the copies of the session that
+/// stay: backups, and prefixes that a restore moved aside.
+pub fn uninstall(paths: &Paths, config: &Config, user_data: bool) -> Result<Vec<PathBuf>> {
     let _lock = Lock::acquire(paths)?;
+    recover(paths)?;
     let runtime = Runtime::find(paths, config);
+    // Before anything is removed: without Darling its prefix cannot be deleted.
+    ensure!(!user_data || !paths.prefix().exists() || runtime.is_ok(), "Darling is needed to delete its prefix, and was not found");
     if let Ok(r) = &runtime {
         r.require_stopped()?;
     }
@@ -245,8 +264,19 @@ pub fn uninstall(paths: &Paths, config: &Config, user_data: bool) -> Result<()> 
         applications(paths)?;
         remove_if_exists(&paths.installed_app())?;
     }
-    for p in [paths.versions(), paths.staging(), paths.receipt(), paths.journal(), paths.last_launch(), paths.logs()] {
+    for p in [
+        paths.versions(),
+        paths.staging(),
+        paths.receipt(),
+        paths.journal(),
+        paths.last_launch(),
+        paths.last_check(),
+        paths.logs(),
+        paths.downloads(),
+    ] {
         remove_if_exists(&p)?;
     }
-    Ok(())
+    let mut copies = prefix::backups(paths);
+    copies.extend(prefix::replaced(paths));
+    Ok(copies)
 }

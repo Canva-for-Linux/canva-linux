@@ -428,7 +428,9 @@ impl Ui {
 
     fn choose_image(self: &Rc<Self>) {
         self.choose_file("macOS disk image", "*.dmg", None, |u, f| {
-            u.task(move |p, c, say| Ok(format!("{} Canva {}", "Installed", installer::install(p, c, &f, &|m| say(m))?.version)))
+            u.task(move |p, c, say| {
+                Ok(format!("{} Canva {}", "Installed", installer::install(p, c, &f, installer::Signer::MustBeCanva, &|m| say(m))?.version))
+            })
         });
     }
 

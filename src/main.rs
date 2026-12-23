@@ -27,6 +27,9 @@ enum Cmd {
         /// Use this macOS disk image instead of downloading one
         #[arg(long)]
         dmg: Option<PathBuf>,
+        /// Install the image even if Apple's certificates do not prove that Canva signed it. You vouch for the file
+        #[arg(long, requires = "dmg")]
+        allow_unverified_signer: bool,
     },
     /// Install a newer Canva if there is one
     Update,
@@ -124,7 +127,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     println!("Electron       {e}");
                 }
                 println!("Links          {} system libraries", b.system_libraries.len());
-                println!("Signature      {} files intact; claims team {}", b.verified_files, b.claimed_team.as_deref().unwrap_or("(none)"));
+                println!("Signature      {} files intact", b.verified_files);
+                println!(
+                    "Signer         {}",
+                    b.verified_team.as_deref().map_or("not proven".into(), |t| format!("team {t}, proven up to Apple's root certificate"))
+                );
                 for n in &i.notes {
                     println!("Note: {n}");
                 }
@@ -136,10 +143,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         }
-        Cmd::Install { dmg: Some(dmg) } => {
-            println!("Installed Canva {}", installer::install(&paths, &config()?, &dmg, &say)?.version)
+        Cmd::Install { dmg: Some(dmg), allow_unverified_signer } => {
+            let signer = if allow_unverified_signer { installer::Signer::Any } else { installer::Signer::MustBeCanva };
+            println!("Installed Canva {}", installer::install(&paths, &config()?, &dmg, signer, &say)?.version)
         }
-        Cmd::Install { dmg: None } | Cmd::Update => match feed::Feed::official().install_latest(&paths, &config()?, &say)? {
+        Cmd::Install { dmg: None, .. } | Cmd::Update => match feed::Feed::official().install_latest(&paths, &config()?, &say)? {
             Some(r) => println!("Installed Canva {}", r.version),
             None => println!("Canva is up to date"),
         },
@@ -177,8 +185,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Repair => println!("{} files are intact", installer::repair(&paths)?),
         Cmd::Rollback => println!("Canva {} is installed again", installer::rollback(&paths, &config()?)?.version),
         Cmd::Uninstall { user_data } => {
-            installer::uninstall(&paths, &config()?, user_data)?;
+            let copies = installer::uninstall(&paths, &config()?, user_data)?;
             println!("Canva was removed{}", if user_data { "" } else { ". Its prefix was kept" });
+            if user_data && !copies.is_empty() {
+                println!("These copies still hold your session. Delete them if you do not need them:");
+                copies.iter().for_each(|c| println!("  {}", c.display()));
+            }
         }
         Cmd::Prefix(c) => match c {
             PrefixCmd::Backup => println!("{}", prefix::backup(&paths, &runtime::Runtime::find(&paths, &config()?)?)?.display()),

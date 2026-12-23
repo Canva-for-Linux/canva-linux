@@ -64,7 +64,7 @@ impl Env {
         assert!(out(&o).contains(why), "{args:?}: {}", out(&o));
     }
     fn install(&self, name: &str) {
-        self.ok(&["install", "--dmg", fixture(name).to_str().unwrap()]);
+        self.ok(&["install", "--allow-unverified-signer", "--dmg", fixture(name).to_str().unwrap()]);
     }
     fn installed_data(&self) -> String {
         fs::read_to_string(self.app().join("Contents/Resources/data.txt")).unwrap()
@@ -122,7 +122,7 @@ fn unsuitable_images_are_refused_and_leave_nothing() {
     .into_iter()
     .chain(foreign)
     {
-        e.fails(&["install", "--dmg", dmg.to_str().unwrap()], why);
+        e.fails(&["install", "--allow-unverified-signer", "--dmg", dmg.to_str().unwrap()], why);
         assert!(!e.app().exists() && !e.data("install.json").exists() && !e.data("staging").exists(), "{}", dmg.display());
     }
 }
@@ -131,7 +131,7 @@ fn unsuitable_images_are_refused_and_leave_nothing() {
 fn a_bad_update_keeps_the_installed_version() {
     let e = Env::new();
     e.install("v1.dmg");
-    e.fails(&["install", "--dmg", fixture("tampered.dmg").to_str().unwrap()], "does not match its hash");
+    e.fails(&["install", "--allow-unverified-signer", "--dmg", fixture("tampered.dmg").to_str().unwrap()], "does not match its hash");
     assert_eq!(e.installed_data(), "test data of version 1.0.0");
     e.ok(&["repair"]);
 }
@@ -192,11 +192,16 @@ fn nothing_changes_while_the_container_runs() {
     e.install("v1.dmg");
     fs::write(e.path("fake/running"), "").unwrap();
     let v2 = fixture("v2.dmg");
-    for args in [vec!["install", "--dmg", v2.to_str().unwrap()], vec!["rollback"], vec!["uninstall"], vec!["prefix", "backup"]] {
+    for args in [
+        vec!["install", "--allow-unverified-signer", "--dmg", v2.to_str().unwrap()],
+        vec!["rollback"],
+        vec!["uninstall"],
+        vec!["prefix", "backup"],
+    ] {
         e.fails(&args, "is running");
     }
     e.ok(&["stop"]);
-    e.ok(&["install", "--dmg", v2.to_str().unwrap()]);
+    e.ok(&["install", "--allow-unverified-signer", "--dmg", v2.to_str().unwrap()]);
 }
 
 #[test]
@@ -208,7 +213,7 @@ fn a_prefix_whose_applications_directory_is_a_link_is_refused() {
     fs::create_dir(&victim).unwrap();
     fs::remove_dir(e.data("prefix/Applications")).unwrap();
     symlink(&victim, e.data("prefix/Applications")).unwrap();
-    e.fails(&["install", "--dmg", fixture("v1.dmg").to_str().unwrap()], "is not a directory");
+    e.fails(&["install", "--allow-unverified-signer", "--dmg", fixture("v1.dmg").to_str().unwrap()], "is not a directory");
     assert_eq!(fs::read_dir(&victim).unwrap().count(), 0);
 }
 
@@ -422,13 +427,16 @@ fn mocked_download_resumes_verifies_and_updates() {
     let quiet = |_: &str| {};
     let (v1, v2) = (fs::read(fixture("v1.dmg")).unwrap(), fs::read(fixture("v2.dmg")).unwrap());
 
-    // interrupted once, then continued with a range request
-    let (base, seen) = serve(vec![("/latest-mac.yml", release("1.0.0", &v1, &v1)), ("/c.dmg", v1.clone())], 1);
-    let feed = Feed::new(&base, false);
-    assert!(feed.install_latest(&paths, &config, &quiet).is_err());
+    // a server that breaks every connection: given up, and continued by the next attempt
+    let (base, _) = serve(vec![("/latest-mac.yml", release("1.0.0", &v1, &v1))], 0);
+    assert!(Feed::new(&base, false).install_latest(&paths, &config, &quiet).is_err());
     assert!(installer::receipt(&paths).is_none());
+
+    // interrupted three times, and continued with range requests by itself
+    let (base, seen) = serve(vec![("/latest-mac.yml", release("1.0.0", &v1, &v1)), ("/c.dmg", v1.clone())], 3);
+    let feed = Feed::new(&base, false);
     assert_eq!(feed.install_latest(&paths, &config, &quiet).unwrap().unwrap().version, "1.0.0");
-    assert!(seen.lock().unwrap().last().unwrap().contains(&format!("range: bytes={}-", v1.len() / 2)));
+    assert!(seen.lock().unwrap().iter().any(|r| r.contains(&format!("range: bytes={}-", v1.len() / 2))));
     assert!(!paths.downloads().exists());
     assert!(feed.install_latest(&paths, &config, &quiet).unwrap().is_none(), "already current");
 
@@ -446,4 +454,51 @@ fn mocked_download_resumes_verifies_and_updates() {
     assert!(Feed::new(&base, false).install_latest(&paths, &config, &quiet).unwrap().is_none());
     // and never over plain HTTP outside tests
     assert!(Feed::new(&base, true).latest().is_err());
+}
+
+#[test]
+fn an_image_that_canva_did_not_sign_is_refused_unless_the_user_vouches_for_it() {
+    let e = Env::new();
+    let v1 = fixture("v1.dmg");
+    e.fails(&["install", "--dmg", v1.to_str().unwrap()], "not proven to come from Canva");
+    assert!(!e.app().exists());
+    assert_eq!(e.run(&["inspect", v1.to_str().unwrap()]).status.code(), Some(2));
+    e.install("v1.dmg");
+    assert!(e.app().exists());
+}
+
+#[test]
+fn an_interrupted_reinstallation_leaves_no_unrecorded_version() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    // The application was gone, the new one had arrived, and the receipt was not yet written.
+    let mut new: serde_json::Value = serde_json::from_slice(&fs::read(e.data("install.json")).unwrap()).unwrap();
+    new["version"] = "2.0.0".into();
+    fs::write(e.data("transaction.json"), serde_json::json!({"kept": null, "receipt": new}).to_string()).unwrap();
+    e.fails(&["repair"], "");
+    assert!(!e.app().exists() && !e.data("transaction.json").exists());
+    e.install("v2.dmg");
+    assert_eq!(e.installed_data(), "test data of version 2.0.0");
+}
+
+#[test]
+fn uninstalling_leaves_no_download_and_names_remaining_copies_of_the_session() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    let archive = e.ok(&["prefix", "backup"]).trim().to_owned();
+    e.ok(&["prefix", "restore", &archive]);
+    fs::create_dir(e.data("downloads")).unwrap();
+    fs::write(e.data("downloads/c.dmg.part"), "x").unwrap();
+    let said = e.ok(&["uninstall", "--user-data"]);
+    assert!(said.contains(&archive) && said.contains("prefix-replaced-"), "{said}");
+    assert!(!e.data("downloads").exists() && !e.data("prefix").exists());
+}
+
+/// Needs the real image, which is not in the repository: CANVA_DMG=... cargo test -- --ignored
+#[test]
+#[ignore]
+fn the_real_image_is_proven_to_come_from_canva() {
+    let e = Env::new();
+    let o = e.ok(&["inspect", &std::env::var("CANVA_DMG").expect("CANVA_DMG")]);
+    assert!(o.contains("team 5HD2ARTBFS, proven"), "{o}");
 }

@@ -42,7 +42,17 @@ pub fn backup(paths: &Paths, runtime: &Runtime) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// An overlay marks a directory that hides the one of the system image with this attribute. The archive does not hold
+/// attributes, so the hidden files would come back.
+fn is_opaque(dir: &Path) -> bool {
+    let mut value = [0; 1];
+    ["user.overlay.opaque", "trusted.overlay.opaque"]
+        .iter()
+        .any(|n| rustix::fs::lgetxattr(dir, *n, &mut value[..]).is_ok_and(|len| len > 0))
+}
+
 fn add_tree<W: std::io::Write>(tar: &mut tar::Builder<W>, src: &Path, name: &Path) -> Result<()> {
+    ensure!(!is_opaque(src), "{} replaces a system directory and cannot be backed up", src.display());
     tar.append_dir(name, src)?;
     for e in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
         let e = e?;
@@ -69,6 +79,19 @@ pub fn backups(paths: &Paths) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("prefix-") && n.ends_with(SUFFIX)))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Prefixes that `restore` moved aside.
+pub fn replaced(paths: &Paths) -> Vec<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(&paths.data)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("prefix-replaced-"))
+        .map(|e| e.path())
         .collect();
     v.sort();
     v

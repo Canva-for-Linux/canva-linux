@@ -16,10 +16,10 @@ pub enum Display {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Gpu {
-    /// Let Chromium decide.
-    #[default]
+    /// Let Chromium decide. On the one real graphics card tried so far its GPU process crashed.
     Auto,
     /// Start with `--disable-gpu`.
+    #[default]
     Software,
 }
 
@@ -40,7 +40,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { display: Display::Auto, gpu: Gpu::Auto, scale: None, darling: None, collect_missing_symbols: false, auto_update: true }
+        Self { display: Display::Auto, gpu: Gpu::default(), scale: None, darling: None, collect_missing_symbols: false, auto_update: true }
     }
 }
 
@@ -99,6 +99,7 @@ mod tests {
         assert_eq!(c.app_args(), ["--disable-gpu", "--force-device-scale-factor=1.5"]);
         assert!(Config { scale: Some(9.0), ..Default::default() }.check().is_err());
         assert!(toml::from_str::<Config>("typo = 1").is_err());
-        assert_eq!(Config::default().app_args(), ["--disable-features=SkiaGraphite"]);
+        assert_eq!(Config::default().app_args(), ["--disable-gpu"]);
+        assert_eq!(Config { gpu: Gpu::Auto, ..Default::default() }.app_args(), ["--disable-features=SkiaGraphite"]);
     }
 }

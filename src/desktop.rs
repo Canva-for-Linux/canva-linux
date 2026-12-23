@@ -1,6 +1,7 @@
 //! Menu entry, icons, link handler and file types for the installed application.
 use crate::bundle::Bundle;
 use crate::paths::{remove_if_exists, Paths};
+use crate::PACKAGED;
 use crate::{icns, CANVA_SCHEME, LAUNCHER_ID};
 use anyhow::{Context, Result};
 use std::fs;
@@ -34,6 +35,10 @@ fn entry_path(paths: &Paths) -> PathBuf {
 
 /// Quotes a program path for the Exec key, as the Desktop Entry Specification requires.
 fn exec_quote(path: &str) -> String {
+    // Some versions of xdg-open do not take the quotes off, so there are none without need.
+    if path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) {
+        return path.into();
+    }
     let mut s = String::from("\"");
     for c in path.chars() {
         match c {
@@ -73,7 +78,9 @@ fn quiet(program: &str, args: &[&str]) -> Option<String> {
 /// The program to name in the menu entry: the packaged one when this is it, so that it survives an update.
 fn program() -> Result<PathBuf> {
     let me = std::env::current_exe()?;
-    Ok(if me == Path::new("/usr/bin/canva-linux") { "canva-linux".into() } else { me })
+    // In a package the launcher is called canva-linux, and starts this program. Without it Canva would close at once on
+    // some compositors.
+    Ok(if PACKAGED.iter().any(|p| me == Path::new(p)) { "canva-linux".into() } else { me })
 }
 
 pub fn install(paths: &Paths) -> Result<()> {
@@ -135,6 +142,7 @@ mod tests {
 
     #[test]
     fn exec_is_quoted() {
+        assert_eq!(exec_quote("/usr/bin/canva-linux"), "/usr/bin/canva-linux");
         assert_eq!(exec_quote("/a b/c"), "\"/a b/c\"");
         assert_eq!(exec_quote("/a%$x"), "\"/a%%\\\\$x\"");
         let e = entry("canva-linux", &["jpg".into(), "jpeg".into(), "zzz".into()]);

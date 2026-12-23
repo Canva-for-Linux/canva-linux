@@ -90,17 +90,18 @@ impl Image {
         ensure!(free.f_bavail * free.f_frsize > self.unpacked + (256 << 20), "not enough free disk space");
         let mut o = std::ffi::OsString::from("-o");
         o.push(dir);
-        // -snld-: no links that leave the target; -sns-: no extended attributes as separate files
-        let status = Command::new(seven_zip()?)
-            .args(["x", "-y", "-bso0", "-bsp0", "-bse0", "-snld-", "-sns-"])
-            .arg(o)
-            .arg("--")
-            .arg(&self.path)
-            .arg(&self.app)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
+        let extract = |links: &[&str]| -> Result<std::process::ExitStatus> {
+            // -sns-: no extended attributes as separate files
+            let mut c = Command::new(seven_zip()?);
+            c.args(["x", "-y", "-bso0", "-bsp0", "-bse0", "-sns-"]).args(links).arg(&o).arg("--").arg(&self.path).arg(&self.app);
+            Ok(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?)
+        };
+        // -snld-: no links that leave the target. New versions of 7-Zip do that without being told and refuse the switch as
+        // a command line error (7); nothing is unpacked then.
+        let mut status = extract(&["-snld-"])?;
+        if status.code() == Some(7) {
+            status = extract(&[])?;
+        }
         ensure!(status.success(), "unpacking the disk image failed");
         let app = dir.join(&self.app);
         ensure!(fs::symlink_metadata(&app).is_ok_and(|m| m.is_dir()), "the application was not unpacked");

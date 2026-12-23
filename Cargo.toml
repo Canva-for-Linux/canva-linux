@@ -1,6 +1,6 @@
 [package]
 name = "canva-linux"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
@@ -32,6 +32,10 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional =
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
 async-channel = { version = "2", optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# the library that rustls uses too
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+cms = "0.2"
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 serde_yaml_ng = "0.10.0"
 base64 = "0.23.1"
 

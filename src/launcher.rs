@@ -69,8 +69,27 @@ fn copy(stream: impl Read, log: &Mutex<Log>) {
         buf.clear();
         match r.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => return,
-            Ok(_) => log.lock().unwrap().line(&buf),
+            Ok(_) => {}
         }
+        // The rest of an overlong line is dropped: cut in two, a credential in it might not be recognised.
+        let cut = buf.len() as u64 == MAX_LINE && !buf.ends_with(b"\n");
+        if cut {
+            loop {
+                let (used, end) = match r.fill_buf() {
+                    Ok([]) | Err(_) => break,
+                    Ok(b) => b.iter().position(|c| *c == b'\n').map_or((b.len(), false), |i| (i + 1, true)),
+                };
+                r.consume(used);
+                if end {
+                    break;
+                }
+            }
+            // For the same reason the last word before the cut goes too.
+            let keep = buf.iter().rposition(|c| c.is_ascii_whitespace()).unwrap_or(0);
+            buf.truncate(keep);
+            buf.extend(b" (cut)");
+        }
+        log.lock().unwrap().line(&buf);
     }
 }
 
@@ -210,6 +229,20 @@ pub fn open(paths: &Paths, config: &Config, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overlong_line_does_not_split_a_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let file = fs::File::create(d.path().join("log")).unwrap();
+        let log = Mutex::new(Log { file, written: 0, finding: None });
+        let limit = MAX_LINE as usize;
+        for start in [limit - 9, limit - 6, limit - 3, limit, limit + 5] {
+            copy(format!("{} token=S3CRETS3CRET x\nnext\n", "a".repeat(start - 1)).as_bytes(), &log);
+        }
+        let text = fs::read_to_string(d.path().join("log")).unwrap();
+        assert!(!text.contains("S3C") && !text.contains("CRET"));
+        assert_eq!(text.lines().filter(|l| *l == "next").count(), 5);
+    }
 
     #[test]
     fn crashes_are_named() {
