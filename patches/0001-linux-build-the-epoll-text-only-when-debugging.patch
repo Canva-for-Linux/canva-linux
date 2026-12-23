@@ -1,0 +1,21 @@
+Subject: linux: build the epoll text only when debugging
+
+Some copyout functions call epoll_event_dump() outside dbg_printf(), so it
+runs for every event, with the kqueue's lock held, and its result is thrown
+away. Its snprintf() takes the C library's locale lock. A thread in
+posix_spawn() holds that lock (atfork) while kqueue_prefork() waits for the
+kqueue's lock: both wait for ever, and the application hangs. Canva did so in
+about one of eleven starts of a design tab.
+
+For https://github.com/darlinghq/darling-libkqueue
+--- a/src/linux/platform.c
++++ b/src/linux/platform.c
+@@ -542,7 +542,7 @@
+ {
+     static __thread char buf[128];
+ 
+-    if (evt == NULL)
++    if (evt == NULL || !DEBUG_KQUEUE)
+         return "(null)";
+ 
+ #define EPEVT_DUMP(attrib) \
