@@ -4,7 +4,7 @@ use crate::diagnostics::{classify, Finding};
 use crate::paths::{private_dir, write_atomic, Paths};
 use crate::redact::redact;
 use crate::runtime::Runtime;
-use crate::{deeplink, installer, prefix, CANVA_BUNDLE_ID, CANVA_SCHEME};
+use crate::{deeplink, graphics, installer, prefix, sandbox, CANVA_BUNDLE_ID, CANVA_SCHEME};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -44,11 +44,13 @@ struct Log {
     file: fs::File,
     written: u64,
     finding: Option<Finding>,
+    graphics: graphics::Watch,
 }
 
 impl Log {
     fn line(&mut self, raw: &[u8]) {
         let line = redact(String::from_utf8_lossy(raw).trim_end());
+        self.graphics.line(&line);
         if self.finding.is_none() {
             self.finding = classify(&line);
         }
@@ -105,6 +107,7 @@ fn prune_logs(paths: &Paths) {
 pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch> {
     ensure!(installer::receipt(paths).is_some() && paths.installed_app().exists(), "Canva is not installed");
     let runtime = Runtime::find(paths, config)?;
+    sandbox::require(&runtime, config)?;
     let status = runtime.status()?;
     private_dir(&paths.logs())?;
     prune_logs(paths);
@@ -112,15 +115,20 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     let log_path = paths.logs().join(format!("canva-{started_at}-{}.log", std::process::id()));
     let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&log_path)?;
     writeln!(file, "Darling {} from {}", status.version(), redact(&runtime.launcher.display().to_string()))?;
-    let log = Arc::new(Mutex::new(Log { file, written: 0, finding: None }));
+    let choice = graphics::choose(paths, &runtime, config);
+    if let graphics::Choice::Software(why) = &choice {
+        writeln!(file, "Graphics in software: {why}")?;
+    }
+    let log = Arc::new(Mutex::new(Log { file, written: 0, finding: None, graphics: Default::default() }));
 
     let mut c = runtime.command();
     runtime.apply_display(&mut c, config.display);
+    sandbox::apply(&mut c, config);
     c.arg("shell");
     if config.collect_missing_symbols {
         c.args(["/usr/bin/env", "DARLING_DYLD_COLLECT_MISSING=/private/tmp/canva-missing-symbols.tsv"]);
     }
-    c.arg(GUEST_EXECUTABLE).args(config.app_args()).args(extra);
+    c.arg(GUEST_EXECUTABLE).args(config.app_args(&choice)).args(extra);
     let begin = Instant::now();
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("starting Darling")?;
     let mut state =
@@ -136,7 +144,15 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     state.running = false;
     state.exit_code = exit.code();
     state.seconds = Some(begin.elapsed().as_secs());
-    state.finding = log.lock().unwrap().finding.take().or_else(|| crash(exit.code()));
+    let mut log = log.lock().unwrap();
+    state.finding = log.finding.take().or_else(|| crash(exit.code()));
+    if choice == graphics::Choice::Gpu && log.graphics.failed() {
+        graphics::record(paths, &runtime)?;
+        state.finding = Some(Finding {
+            kind: "graphics card failed".into(),
+            detail: "Canva went on in software, and starts that way until the driver, Canva or this program is updated".into(),
+        });
+    }
     write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
     Ok(state)
 }
@@ -156,16 +172,21 @@ fn crash(code: Option<i32>) -> Option<Finding> {
 
 /// Whether the application process exists in the dedicated prefix.
 pub fn is_running(paths: &Paths) -> bool {
-    // Darling runs a guest program as a host process whose command line holds the guest path.
+    processes(paths)
+        .any(|(_, args)| args.iter().any(|a| a.strip_suffix(GUEST_EXECUTABLE.as_bytes()).is_some_and(|p| !p.ends_with(b"darling"))))
+}
+
+/// The processes of the dedicated prefix with their arguments. Darling runs a guest program as a host process whose
+/// command line holds the guest path.
+pub(crate) fn processes(paths: &Paths) -> impl Iterator<Item = (u32, Vec<Vec<u8>>)> {
     let prefix = paths.prefix();
-    fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
-        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
-            && fs::read(e.path().join("cmdline")).is_ok_and(|c| {
-                c.split(|b| *b == 0).any(|a| a.strip_suffix(GUEST_EXECUTABLE.as_bytes()).is_some_and(|p| !p.ends_with(b"darling")))
-            })
-            && fs::read(e.path().join("environ")).is_ok_and(|v| {
-                v.split(|b| *b == 0).any(|kv| kv.strip_prefix(b"DARLING_PREFIX=").is_some_and(|p| p == prefix.as_os_str().as_bytes()))
-            })
+    fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(move |e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        let command = fs::read(e.path().join("cmdline")).ok().filter(|c| c.windows(5).any(|w| w == b"Canva"))?;
+        let ours = fs::read(e.path().join("environ")).is_ok_and(|v| {
+            v.split(|b| *b == 0).any(|kv| kv.strip_prefix(b"DARLING_PREFIX=").is_some_and(|p| p == prefix.as_os_str().as_bytes()))
+        });
+        ours.then(|| (pid, command.split(|b| *b == 0).map(<[u8]>::to_vec).collect()))
     })
 }
 
@@ -213,13 +234,16 @@ pub fn open(paths: &Paths, config: &Config, args: &[String]) -> Result<()> {
     ensure!(installer::receipt(paths).is_some(), "Canva is not installed");
     let targets = args.iter().map(|a| guest_argument(a)).collect::<Result<Vec<_>>>()?;
     let runtime = Runtime::find(paths, config)?;
+    if !is_running(paths) {
+        sandbox::require(&runtime, config)?;
+    }
     let mut c = runtime.command();
     runtime.apply_display(&mut c, config.display);
+    sandbox::apply(&mut c, config);
     // `darling shell` and not `darling open`: builds without our launcher fix take a link for a missing file.
     c.args(["shell", "/usr/bin/open", "-b", CANVA_BUNDLE_ID]).args(&targets);
-    let args = config.app_args();
-    if !is_running(paths) && !args.is_empty() {
-        c.arg("--args").args(args);
+    if !is_running(paths) {
+        c.arg("--args").args(config.app_args(&graphics::choose(paths, &runtime, config)));
     }
     let out = c.output()?;
     ensure!(out.status.success(), "Canva did not accept it: {}", redact(String::from_utf8_lossy(&out.stderr).trim()));
@@ -234,7 +258,7 @@ mod tests {
     fn an_overlong_line_does_not_split_a_credential() {
         let d = tempfile::tempdir().unwrap();
         let file = fs::File::create(d.path().join("log")).unwrap();
-        let log = Mutex::new(Log { file, written: 0, finding: None });
+        let log = Mutex::new(Log { file, written: 0, finding: None, graphics: Default::default() });
         let limit = MAX_LINE as usize;
         for start in [limit - 9, limit - 6, limit - 3, limit, limit + 5] {
             copy(format!("{} token=S3CRETS3CRET x\nnext\n", "a".repeat(start - 1)).as_bytes(), &log);

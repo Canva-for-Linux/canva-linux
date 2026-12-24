@@ -1,6 +1,6 @@
 # Maintainer: mrmariixx
 pkgname=canva-linux
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc='Unofficial manager that installs and runs the macOS Canva app through Darling'
 arch=('x86_64')
@@ -13,6 +13,8 @@ makedepends=('cargo' 'git' 'python')
 # Not a hard dependency: the manager can also use a Darling build added from an archive.
 optdepends=('darling: runs the application (or add a build in the manager)'
             'libnotify: tells when Canva could not be started'
+            'polkit: installs updates of this program from its window'
+            'vulkan-driver: draws with the graphics card'
             'xdg-desktop-portal-impl: opens the browser to sign in')
 source=("git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')

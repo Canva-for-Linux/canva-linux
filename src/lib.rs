@@ -9,7 +9,9 @@ pub mod deeplink;
 pub mod desktop;
 pub mod diagnostics;
 pub mod dmg;
+pub mod download;
 pub mod feed;
+pub mod graphics;
 pub mod host;
 pub mod icns;
 pub mod installer;
@@ -19,6 +21,8 @@ pub mod paths;
 pub mod prefix;
 pub mod redact;
 pub mod runtime;
+pub mod sandbox;
+pub mod update;
 
 /// The bundle identifier the installer accepts.
 pub const CANVA_BUNDLE_ID: &str = "com.canva.CanvaDesktop";

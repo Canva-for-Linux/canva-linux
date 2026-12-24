@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.3
+
+Security
+- Web pages are confined, which Darling does not do: no access to your files, the network, other processes or the session's services. Enforced
+  by the kernel (Landlock, seccomp) and by Darling's server, checked before every start. If it cannot be enforced, Canva does not start
+- Canva no longer gets the environment variables of other programs, such as tokens
+
+Graphics
+- Canva draws with the graphics card. Tested with an NVIDIA RTX 5060; the crash there came from Darling's shader compilers, which are fixed
+- If the graphics process fails, Canva goes on in software, and later starts stay with it until something is updated
+- `diagnose` and the window show what Canva really draws with
+
+Updates of this program
+- Looks for new versions, downloads and checks them, installs them with your package manager after asking, and returns to the earlier version if the new one does not start
+- `canva-linux program check`, `update`, `rollback`, `history`; settings for automatic installation and the interval
+- `canva-linux runtime update` gets the Darling build that belongs to this version
+
+Changed
+- A new Darling build is needed: `darling-canva-20261224-1`. It is in the Ubuntu package; elsewhere run `canva-linux runtime update`
+- The graphics setting is now "auto". An installation from before keeps the "software" that earlier versions wrote. To change it: `canva-linux config --gpu auto`
+
+Fixed
+- Canva's process no longer stays behind when a message cannot be shown because the session has no notification service
+
 ## 0.1.2
 
 Security

@@ -54,9 +54,6 @@ impl Paths {
     pub fn journal(&self) -> PathBuf {
         self.data.join("transaction.json")
     }
-    pub fn lock(&self) -> PathBuf {
-        self.data.join("lock")
-    }
     pub fn logs(&self) -> PathBuf {
         self.state.join("logs")
     }
@@ -68,6 +65,19 @@ impl Paths {
     }
     pub fn last_check(&self) -> PathBuf {
         self.state.join("last-update-check")
+    }
+    /// Downloads of this program itself, one directory for each version.
+    pub fn updates(&self) -> PathBuf {
+        self.data.join("updates")
+    }
+    pub fn update_journal(&self) -> PathBuf {
+        self.updates().join("transaction.json")
+    }
+    pub fn program_updates(&self) -> PathBuf {
+        self.state.join("program-updates.json")
+    }
+    pub fn graphics_failure(&self) -> PathBuf {
+        self.state.join("graphics-failure.json")
     }
     pub fn installed_app(&self) -> PathBuf {
         self.prefix().join("Applications/Canva.app")
@@ -140,8 +150,13 @@ pub struct Lock(#[allow(dead_code)] fs::File);
 
 impl Lock {
     pub fn acquire(paths: &Paths) -> Result<Self> {
-        private_dir(&paths.data)?;
-        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock())?;
+        Self::at(&paths.data)
+    }
+
+    /// For something else than Canva and Darling, which has its own directory.
+    pub fn at(dir: &Path) -> Result<Self> {
+        private_dir(dir)?;
+        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))?;
         // A program that another thread is just starting shares the lock for a moment, so one refusal means nothing.
         for _ in 0..20 {
             if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok() {

@@ -29,8 +29,17 @@ impl Env {
         for d in ["home", "fake", "bin"] {
             fs::create_dir(e.path(d)).unwrap();
         }
-        symlink(fixture("darling"), e.path("bin/darling")).unwrap();
+        e.script("bin/darling", "");
+        // The stand-in confines nothing, and says so to nobody: without this no launch works.
+        e.ok(&["config", "--sandbox", "off"]);
         e
+    }
+    /// The stand-in for Darling. Its directory is written into it, because Darling gets only selected variables.
+    fn script(&self, at: &str, vars: &str) -> String {
+        let text = format!("#!/bin/sh\n{vars} FAKE_DIR={} exec {} \"$@\"\n", self.path("fake").display(), fixture("darling").display());
+        fs::write(self.path(at), &text).unwrap();
+        fs::set_permissions(self.path(at), fs::Permissions::from_mode(0o755)).unwrap();
+        text
     }
     fn path(&self, p: &str) -> PathBuf {
         self.dir.path().join(p)
@@ -46,7 +55,7 @@ impl Env {
         c.args(args)
             .env_clear()
             .env("HOME", self.path("home"))
-            .env("FAKE_DIR", self.path("fake"))
+            .env("SECRET_TOKEN", "S3CRET")
             .env("PATH", format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap()));
         c
     }
@@ -262,7 +271,7 @@ fn backup_and_restore() {
 fn runtime_archive(e: &Env, commit: &str) -> PathBuf {
     let p = e.path(&format!("{commit}.tar.gz"));
     let mut t = tar::Builder::new(flate2::write::GzEncoder::new(fs::File::create(&p).unwrap(), Default::default()));
-    let script = format!("#!/bin/sh\nFAKE_COMMIT={commit} exec {} \"$@\"\n", fixture("darling").display());
+    let script = e.script("bin/built", &format!("FAKE_COMMIT={commit}"));
     let mut h = tar::Header::new_gnu();
     h.set_size(script.len() as u64);
     h.set_mode(0o755);
@@ -303,6 +312,8 @@ fn launch_redacts_the_log_and_reports_the_first_failure() {
     assert!(out(&o).contains("missing symbol: Symbol not found: _Example"), "{}", out(&o));
     assert_eq!(e.guest_args(), ["/Applications/Canva.app/Contents/MacOS/Canva", "--disable-gpu"]);
     assert!(fs::read_to_string(e.path("fake/env")).unwrap().contains("DARLING_APPKIT_BACKEND=x11\n"));
+    let env = fs::read_to_string(e.path("fake/env")).unwrap();
+    assert!(env.contains("CANVA_SANDBOX=off\n") && !env.contains("SECRET_TOKEN"), "{env}");
     // the stand-in is not setuid
     assert!(fs::read_to_string(e.path("fake/env")).unwrap().contains("DARLING_ROOTLESS=1\n"));
     let logs = e.path("home/.local/state/canva-linux/logs");
@@ -398,7 +409,7 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>, mut cuts: usize) -> (String, std::
             let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
             let range = if from > 0 { format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
             let _ = write!(s, "HTTP/1.1 {status}\r\n{range}Content-Length: {}\r\nConnection: close\r\n\r\n", part.len());
-            let cut = cuts > 0 && path.ends_with(".dmg");
+            let cut = cuts > 0 && [".dmg", ".deb"].iter().any(|e| path.ends_with(e));
             if cut {
                 cuts -= 1;
             }
@@ -426,12 +437,7 @@ fn mocked_download_resumes_verifies_and_updates() {
     let e = Env::new();
     let h = e.path("home");
     let paths = Paths { config: h.join("c"), data: h.join("d"), state: h.join("s"), xdg_data: h.join("x") };
-    // The stand-in for Darling gets its directory from a wrapper, because this test runs in-process.
-    let wrapper = e.path("bin/wrapped");
-    fs::write(&wrapper, format!("#!/bin/sh\nFAKE_DIR={} exec {} \"$@\"\n", e.path("fake").display(), fixture("darling").display()))
-        .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let config = Config { darling: Some(wrapper), ..Default::default() };
+    let config = Config { darling: Some(e.path("bin/darling")), ..Default::default() };
     let quiet = |_: &str| {};
     let (v1, v2) = (fs::read(fixture("v1.dmg")).unwrap(), fs::read(fixture("v2.dmg")).unwrap());
 
@@ -509,4 +515,328 @@ fn the_real_image_is_proven_to_come_from_canva() {
     let e = Env::new();
     let o = e.ok(&["inspect", &std::env::var("CANVA_DMG").expect("CANVA_DMG")]);
     assert!(o.contains("team 5HD2ARTBFS, proven"), "{o}");
+}
+
+#[test]
+fn canva_does_not_start_when_its_web_pages_cannot_be_confined() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    fs::remove_file(e.path("home/.config/canva-linux/config.toml")).unwrap();
+    for args in [&["run"][..], &["run", "canva://home"]] {
+        e.fails(args, "could not be confined");
+        assert!(!e.path("fake/args").exists(), "{args:?}");
+    }
+    let report = out(&e.run(&["diagnose"]));
+    assert!(report.contains("FAIL Web page sandbox: this Darling build cannot confine web pages"), "{report}");
+    // only by the user's own decision, which every report repeats
+    e.ok(&["config", "--sandbox", "off"]);
+    e.ok(&["run"]);
+    assert!(out(&e.run(&["diagnose"])).contains("FAIL Web page sandbox: turned off in the settings"));
+}
+
+#[test]
+fn a_build_that_cannot_use_the_graphics_card_gets_software_and_the_log_says_so() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    e.ok(&["run"]);
+    assert_eq!(e.guest_args(), ["/Applications/Canva.app/Contents/MacOS/Canva", "--disable-gpu"]);
+    let log = fs::read_dir(e.path("home/.local/state/canva-linux/logs")).unwrap().next().unwrap().unwrap().path();
+    assert!(fs::read_to_string(log).unwrap().contains("Graphics in software: this Darling build cannot use a graphics card"));
+    assert!(e.ok(&["diagnose"]).contains("Graphics: the next start draws in software"));
+}
+
+mod program_updates {
+    use super::*;
+    use canva_linux::config::{Config, ProgramUpdates};
+    use canva_linux::paths::Paths;
+    use canva_linux::update::{Kind, Outcome, Request, State, Updater};
+    use canva_linux::{runtime, update};
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Mutex};
+
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    fn tar_gz(name: &str, data: &str) -> Vec<u8> {
+        let mut t = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), Default::default()));
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o755);
+        t.append_data(&mut h, name, data.as_bytes()).unwrap();
+        t.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// As small as a Debian package can be. The filler makes it long enough to be interrupted.
+    fn deb(name: &str, version: &str, arch: &str) -> Vec<u8> {
+        let control = tar_gz("./control", &format!("Package: {name}\nVersion: {version}\nArchitecture: {arch}\nDescription: test\n"));
+        let mut out = b"!<arch>\n".to_vec();
+        for (n, d) in [("debian-binary", b"2.0\n".to_vec()), ("control.tar.gz", control), ("data.tar", vec![7; 100_000])] {
+            out.extend(format!("{n:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, "100644", d.len()).bytes());
+            out.extend(&d);
+            out.extend(vec![b'\n'; d.len() % 2]);
+        }
+        out
+    }
+
+    fn sha(data: &[u8]) -> String {
+        hex::encode(Sha256::digest(data))
+    }
+
+    /// The paths of a release, in lower case as the test server compares them.
+    fn paths_of(version: &str, package: &str) -> [&'static str; 3] {
+        [package, "sha256sums", "sha256sums.sig"].map(|n| &*format!("/releases/download/v{version}/{n}").leak())
+    }
+
+    /// A server with these versions of the Debian package.
+    fn releases(versions: &[(&str, Vec<u8>)]) -> Files {
+        let mut files = Files::new();
+        let mut list = Vec::new();
+        for (v, data) in versions {
+            let name = format!("canva-linux_{v}_amd64.deb");
+            let [package, sums, _] = paths_of(v, &name);
+            files.push((package, data.clone()));
+            files.push((sums, format!("{}  {name}\n", sha(data)).into_bytes()));
+            list.push(serde_json::json!({"tag_name": format!("v{v}"), "assets": [
+                {"name": name, "size": data.len(), "digest": format!("sha256:{}", sha(data))},
+                {"name": "SHA256SUMS", "size": 100, "digest": null},
+            ]}));
+        }
+        files.push(("/releases?per_page=50", serde_json::to_vec(&list).unwrap()));
+        files
+    }
+
+    struct Pc {
+        e: Env,
+        paths: Paths,
+        config: Config,
+        version: Arc<Mutex<String>>,
+        requests: Arc<Mutex<Vec<Request>>>,
+    }
+
+    impl Pc {
+        fn new(version: &str) -> Self {
+            let e = Env::new();
+            let h = e.path("home");
+            let paths = Paths { config: h.join("c"), data: h.join("d"), state: h.join("s"), xdg_data: h.join("x") };
+            fs::create_dir_all(paths.prefix().join("Users/me")).unwrap();
+            fs::write(paths.prefix().join("Users/me/session"), "signed in").unwrap();
+            let config = Config { darling: Some(e.path("bin/darling")), ..Default::default() };
+            Self { e, paths, config, version: Arc::new(Mutex::new(version.into())), requests: Default::default() }
+        }
+
+        /// `works`: whether the stand-in for the package manager installs what it is given.
+        fn updater(&self, base: &str, key: Option<&str>, works: bool) -> Updater {
+            let (read, write, log) = (self.version.clone(), self.version.clone(), self.requests.clone());
+            Updater::for_tests(
+                base,
+                Some(Kind::Deb),
+                key,
+                move || Some(read.lock().unwrap().clone()),
+                move |r| {
+                    log.lock().unwrap().push(r.clone());
+                    anyhow::ensure!(works, "the new version does not start");
+                    *write.lock().unwrap() = r.version.clone();
+                    Ok(())
+                },
+            )
+        }
+
+        fn version(&self) -> String {
+            self.version.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Pc {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                let session = fs::read_to_string(self.paths.prefix().join("Users/me/session")).unwrap();
+                assert_eq!(session, "signed in", "whatever happens, user data stays");
+            }
+        }
+    }
+
+    fn quiet(_: &str) {}
+
+    /// MOCKED here and below: GitHub is a local server, and a closure stands in for polkit and the package manager.
+    #[test]
+    fn an_update_is_resumed_verified_installed_and_undone() {
+        let pc = Pc::new("1.0.0");
+        let (v1, v2) = (deb("canva-linux", "1.0.0", "amd64"), deb("canva-linux", "1.10.0", "amd64"));
+        let (base, seen) = serve(releases(&[("1.0.0", v1), ("1.10.0", v2.clone())]), 2);
+        let u = pc.updater(&base, None, true);
+        assert_eq!(u.update(&pc.paths, &pc.config, &quiet).unwrap().as_deref(), Some("1.10.0"));
+        assert_eq!(pc.version(), "1.10.0");
+        assert!(seen.lock().unwrap().iter().any(|r| r.contains(&format!("range: bytes={}-", v2.len() / 2))), "resumed");
+        let request = pc.requests.lock().unwrap()[0].clone();
+        assert_eq!(fs::read(&request.package).unwrap(), v2);
+        assert_eq!(request.fallback.unwrap().1, "1.0.0", "the way back was fetched before anything changed");
+        assert!(!request.downgrade);
+        assert!(u.update(&pc.paths, &pc.config, &quiet).unwrap().is_none(), "already the newest");
+
+        // Back, also without a network: the earlier package was kept.
+        let offline = pc.updater("http://127.0.0.1:1", None, true);
+        assert_eq!(offline.rollback(&pc.paths, &pc.config, &quiet).unwrap(), "1.0.0");
+        assert_eq!(pc.version(), "1.0.0");
+        assert!(pc.requests.lock().unwrap()[1].downgrade);
+        let state = State::load(&pc.paths);
+        assert_eq!(state.history.iter().map(|e| e.outcome).collect::<Vec<_>>(), [Outcome::Installed, Outcome::RolledBack]);
+        assert!(offline.rollback(&pc.paths, &pc.config, &quiet).is_err(), "only one step");
+
+        // The version that the user went back from does not return by itself, but does when asked for.
+        let auto = Config { program_updates: ProgramUpdates::Automatic, ..pc.config.clone() };
+        u.check(&pc.paths).unwrap().unwrap();
+        assert!(u.automatic(&pc.paths, &auto, &quiet).unwrap().is_none());
+        assert_eq!(u.update(&pc.paths, &pc.config, &quiet).unwrap().as_deref(), Some("1.10.0"));
+    }
+
+    #[test]
+    fn a_failed_update_is_recorded_and_not_repeated_by_itself() {
+        let pc = Pc::new("1.0.0");
+        let (base, _) = serve(releases(&[("1.1.0", deb("canva-linux", "1.1.0", "amd64"))]), 0);
+        let auto = Config { program_updates: ProgramUpdates::Automatic, ..pc.config.clone() };
+        let u = pc.updater(&base, None, false);
+        assert!(u.automatic(&pc.paths, &auto, &quiet).unwrap().is_none(), "nothing is known yet");
+        u.prepare(&pc.paths, &quiet).unwrap().unwrap();
+        assert!(u.automatic(&pc.paths, &pc.config, &quiet).unwrap().is_none(), "only told, not installed");
+        assert!(format!("{:#}", u.automatic(&pc.paths, &auto, &quiet).unwrap_err()).contains("does not start"));
+        assert_eq!(pc.version(), "1.0.0");
+        let state = State::load(&pc.paths);
+        assert_eq!((state.history[0].outcome, state.held.as_deref()), (Outcome::Failed, Some("1.1.0")));
+        assert!(state.previous("1.0.0").is_none());
+        assert!(!pc.paths.update_journal().exists());
+        assert!(u.automatic(&pc.paths, &auto, &quiet).unwrap().is_none());
+        assert_eq!(pc.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn files_that_are_not_the_announced_package_are_refused() {
+        let good = deb("canva-linux", "1.1.0", "amd64");
+        let attempt = |change: &dyn Fn(&mut Files), why: &str| {
+            let pc = Pc::new("1.0.0");
+            let mut files = releases(&[("1.1.0", good.clone())]);
+            change(&mut files);
+            let (base, _) = serve(files, 0);
+            let e = pc.updater(&base, None, true).update(&pc.paths, &pc.config, &quiet).unwrap_err();
+            assert!(format!("{e:#}").contains(why), "{why}: {e:#}");
+            assert!(pc.requests.lock().unwrap().is_empty() && pc.version() == "1.0.0");
+            let left = fs::read_dir(pc.paths.updates().join("1.1.0")).unwrap().flatten();
+            assert!(left.into_iter().all(|f| !f.path().extension().is_some_and(|e| e == "deb")), "{why}");
+        };
+        attempt(&|f| f[0].1[50_000] ^= 1, "does not match the checksum");
+        attempt(&|f| f[1].1 = b"00  other.deb\n".to_vec(), "does not name");
+        attempt(&|f| f[1].1 = format!("{}  canva-linux_1.1.0_amd64.deb\n", "ab".repeat(32)).into(), "not the one that GitHub has");
+        attempt(&|f| f[1].0 = "/gone", "has no SHA256SUMS");
+        for (name, version, arch) in [("other", "1.1.0", "amd64"), ("canva-linux", "1.0.0", "amd64"), ("canva-linux", "1.1.0", "arm64")] {
+            attempt(&|f| *f = releases(&[("1.1.0", deb(name, version, arch))]), "not canva-linux 1.1.0 for amd64");
+        }
+    }
+
+    #[test]
+    fn with_a_key_only_signed_releases_are_accepted() {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+        let key = hex::encode(pair.public_key().as_ref());
+        let [_, _, signature] = paths_of("1.1.0", "");
+        for (signed, why) in [(None, "has no SHA256SUMS.sig"), (Some(&b"other list"[..]), "not signed by the maker"), (Some(b""), "")] {
+            let pc = Pc::new("1.0.0");
+            let mut files = releases(&[("1.1.0", deb("canva-linux", "1.1.0", "amd64"))]);
+            let list = files[1].1.clone();
+            if let Some(text) = signed {
+                files.push((signature, pair.sign(if text.is_empty() { &list } else { text }).as_ref().to_vec()));
+            }
+            let (base, _) = serve(files, 0);
+            let result = pc.updater(&base, Some(&key), true).update(&pc.paths, &pc.config, &quiet);
+            match result {
+                Ok(v) => assert_eq!((v.as_deref(), why), (Some("1.1.0"), "")),
+                Err(e) => assert!(!why.is_empty() && format!("{e:#}").contains(why), "{why}: {e:#}"),
+            }
+        }
+    }
+
+    #[test]
+    fn older_versions_are_never_offered() {
+        let pc = Pc::new("2.0.0");
+        let (base, _) = serve(releases(&[("1.9.0", deb("canva-linux", "1.9.0", "amd64"))]), 0);
+        assert!(pc.updater(&base, None, true).update(&pc.paths, &pc.config, &quiet).unwrap().is_none());
+        // and nothing but HTTPS outside tests
+        assert!(update::SITE.starts_with("https://"));
+    }
+
+    #[test]
+    fn nothing_is_replaced_while_canva_runs() {
+        let pc = Pc::new("1.0.0");
+        let (base, _) = serve(releases(&[("1.1.0", deb("canva-linux", "1.1.0", "amd64"))]), 0);
+        let u = pc.updater(&base, None, true);
+        fs::write(pc.e.path("fake/running"), "").unwrap();
+        // the download may happen meanwhile
+        assert_eq!(u.prepare(&pc.paths, &quiet).unwrap().unwrap().version, "1.1.0");
+        assert!(format!("{:#}", u.update(&pc.paths, &pc.config, &quiet).unwrap_err()).contains("container is running"));
+        assert!(pc.requests.lock().unwrap().is_empty());
+        fs::remove_file(pc.e.path("fake/running")).unwrap();
+        assert!(u.update(&pc.paths, &pc.config, &quiet).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_update_that_was_cut_off_is_sorted_out_by_what_is_installed() {
+        for (installed, outcome) in [("1.1.0", Outcome::Installed), ("1.0.0", Outcome::Failed)] {
+            let pc = Pc::new(installed);
+            fs::create_dir_all(pc.paths.updates()).unwrap();
+            fs::write(pc.paths.update_journal(), r#"{"from":"1.0.0","to":"1.1.0"}"#).unwrap();
+            let u = pc.updater("http://127.0.0.1:1", None, true);
+            assert!(u.recover(&pc.paths).unwrap());
+            assert_eq!(State::load(&pc.paths).history[0].outcome, outcome);
+            assert!(!u.recover(&pc.paths).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_build_from_source_is_only_told() {
+        let pc = Pc::new("1.0.0");
+        let (base, seen) = serve(releases(&[("1.1.0", deb("canva-linux", "1.1.0", "amd64"))]), 0);
+        let u = Updater::for_tests(&base, None, None, || Some("1.0.0".into()), |_| panic!("nothing to replace"));
+        assert_eq!(u.prepare(&pc.paths, &quiet).unwrap().unwrap().version, "1.1.0");
+        assert!(format!("{:#}", u.update(&pc.paths, &pc.config, &quiet).unwrap_err()).contains("built from source"));
+        assert!(!seen.lock().unwrap().iter().any(|r| r.contains(".deb")));
+    }
+
+    #[test]
+    fn the_matching_darling_build_comes_along_and_goes_back_too() {
+        let mut pc = Pc::new("1.0.0");
+        pc.config.darling = None;
+        let old = pc.e.path("old.tar.gz");
+        fs::write(&old, tar_gz("d/bin/darling", &pc.e.script("bin/built", "FAKE_COMMIT=old"))).unwrap();
+        runtime::add(&pc.paths, &old, "mine").unwrap();
+        let new = tar_gz("d/bin/darling", &pc.e.script("bin/built", "FAKE_COMMIT=new"));
+        let (v1, v2) = (deb("canva-linux", "1.0.0", "amd64"), deb("canva-linux", "1.1.0", "amd64"));
+        let mut files = releases(&[("1.0.0", v1), ("1.1.0", v2)]);
+        let name = "darling-canva-20270101-1-x86_64.tar.zst";
+        let mut list: serde_json::Value = serde_json::from_slice(&files[4].1).unwrap();
+        list[1]["assets"].as_array_mut().unwrap().push(serde_json::json!({"name": name, "size": new.len(), "digest": null}));
+        files[4].1 = serde_json::to_vec(&list).unwrap();
+        files[3].1.extend(format!("{}  {name}\n", sha(&new)).bytes());
+        files.push((paths_of("1.1.0", name)[0], new));
+        let (base, _) = serve(files, 0);
+        let u = pc.updater(&base, None, true);
+        u.update(&pc.paths, &pc.config, &quiet).unwrap().unwrap();
+        assert_eq!(runtime::list(&pc.paths).1.as_deref(), Some("darling-canva-20270101-1-x86_64"));
+        assert!(u.update_runtime(&pc.paths, &pc.config, &quiet).unwrap().is_none(), "it is in use already");
+        u.rollback(&pc.paths, &pc.config, &quiet).unwrap();
+        assert_eq!(runtime::list(&pc.paths).1.as_deref(), Some("mine"));
+    }
+
+    /// Needs the network: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn the_published_releases_can_be_read_and_verified() {
+        for (kind, name) in [(Kind::Deb, "canva-linux_0.1.2_amd64.deb"), (Kind::Pacman, "canva-linux-0.1.2-1-x86_64.pkg.tar.zst")] {
+            let pc = Pc::new("0.1.1");
+            let mut u = Updater::official();
+            u.kind = Some(kind);
+            u.set_installed_for_tests("0.1.1");
+            let r = u.prepare(&pc.paths, &quiet).unwrap().unwrap();
+            assert!(canva_linux::feed::is_newer(&r.version, "0.1.1"));
+            if r.version == "0.1.2" {
+                assert!(pc.paths.updates().join("0.1.2").join(name).is_file());
+            }
+        }
+    }
 }

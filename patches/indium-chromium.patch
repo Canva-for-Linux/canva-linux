@@ -1,0 +1,40 @@
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index fe5d6b5..cd6fe09 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -479,6 +479,8 @@ void Indium::PrivateRenderCommandEncoder::applyDefaultState() {
+ 	DynamicVK::vkCmdSetDepthBoundsTestEnable(vkCmdBuf, false);
+ 
+ 	DynamicVK::vkCmdSetStencilTestEnable(vkCmdBuf, false);
++	// Metal's reference is 0 until it is set, Vulkan's is undefined
++	setStencilReferenceValue(0);
+ 
+ 	setBlendColor(0, 0, 0, 0);
+ 	DynamicVK::vkCmdSetRasterizerDiscardEnable(vkCmdBuf, false);
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 283b961..2fa9213 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -13,6 +13,13 @@
+ #include <cmath>
+ #include <numeric>
+ 
++// the pass was renamed in LLVM 19
++#if LLVM_VERSION_MAJOR >= 19
++	#define INDIUM_LOWER_SWITCH "lower-switch"
++#else
++	#define INDIUM_LOWER_SWITCH "lowerswitch"
++#endif
++
+ namespace DynamicLLVM = Iridium::DynamicLLVM;
+ 
+ // special thanks to https://github.com/YuAo/MetalLibraryArchive for information on the library format
+@@ -279,7 +286,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	std::string triple = DynamicLLVM::LLVMGetTarget(moduleRef);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+-	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)", nullptr, passOptions);
++	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg," INDIUM_LOWER_SWITCH ",structurizecfg)", nullptr, passOptions);
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+ 

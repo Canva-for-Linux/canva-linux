@@ -1,33 +1,24 @@
 //! Finds and downloads the current disk image from Canva's own release server, the one that the application's
 //! built-in updater uses (`Resources/app-update.yml`).
 use crate::config::Config;
+use crate::download::{Client, File, Sum};
 use crate::installer::{self, Progress, Receipt, Signer};
 use crate::paths::{check_relative, private_dir, remove_if_exists, write_atomic, Lock, Paths};
 use crate::prefix::now;
 use crate::runtime::Runtime;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::Engine;
 use serde::Deserialize;
-use sha2::{Digest, Sha512};
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 pub const OFFICIAL: &str = "https://desktop-release.canva.com";
 const CHECK_EVERY: u64 = 24 * 60 * 60;
 const MAX_IMAGE: u64 = 2 << 30;
-/// One request of the download lasts at most this long; the next one continues it. So a stalled connection ends.
-const REQUEST_TIME: Duration = Duration::from_secs(60);
-/// Requests in a row that bring nothing new before the download is given up.
-const MAX_FAILURES: u32 = 4;
-
 pub struct Feed {
     base: String,
     signer: Signer,
-    pause: Duration,
-    agent: ureq::Agent,
+    client: Client,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,120 +69,33 @@ impl Feed {
 
     /// Not `official`: another server, for tests. It may use plain HTTP and images that Canva did not sign.
     pub fn new(base: &str, official: bool) -> Self {
-        let agent = ureq::Agent::config_builder()
-            // also applies to redirects
-            .https_only(official)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .user_agent(concat!("canva-linux/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        Self {
-            base: base.to_owned(),
-            signer: if official { Signer::MustBeCanva } else { Signer::Any },
-            pause: if official { Duration::from_secs(2) } else { Duration::ZERO },
-            agent,
-        }
+        Self { base: base.to_owned(), signer: if official { Signer::MustBeCanva } else { Signer::Any }, client: Client::new(official) }
     }
 
     pub fn latest(&self) -> Result<Release> {
-        let mut r = self
-            .agent
-            .get(format!("{}/latest-mac.yml", self.base))
-            .config()
-            .timeout_global(Some(REQUEST_TIME))
-            .build()
-            .call()
-            .context("Canva's release server cannot be reached")?;
-        parse(&r.body_mut().with_config().limit(1 << 20).read_to_string()?)
+        let list =
+            self.client.get(&format!("{}/latest-mac.yml", self.base), 1 << 20).context("Canva's release server cannot be reached")?;
+        parse(std::str::from_utf8(&list).context("Canva's release list has an unknown format")?)
     }
 
     /// Downloads the image, continuing an earlier attempt, and checks it against the published SHA-512.
     pub fn download(&self, paths: &Paths, release: &Release, progress: Progress) -> Result<PathBuf> {
         private_dir(&paths.downloads())?;
-        let done = paths.downloads().join(&release.file);
-        let part = paths.downloads().join(format!("{}.part", release.file));
         // Files of other releases are of no more use.
-        for f in fs::read_dir(paths.downloads())?.flatten().map(|f| f.path()).filter(|f| *f != done && *f != part) {
-            remove_if_exists(&f)?;
-        }
-        let mut hash = Sha512::new();
-        if done.exists() {
-            std::io::copy(&mut fs::File::open(&done)?, &mut hash)?;
-            if hash.finalize_reset().as_slice() == release.sha512 {
-                return Ok(done);
-            }
-            remove_if_exists(&done)?;
-        }
-        let have = fs::metadata(&part).map_or(0, |m| m.len());
-        if have >= release.size {
-            remove_if_exists(&part)?;
-        }
-        let free = rustix::fs::statvfs(paths.downloads())?;
-        ensure!(free.f_bavail * free.f_frsize > release.size.saturating_sub(have) + (64 << 20), "not enough free disk space");
-        let (mut best, mut failures) = (0, 0);
-        loop {
-            let result = self.fetch(release, &part, progress);
-            let have = fs::metadata(&part).map_or(0, |m| m.len());
-            match result {
-                Ok(()) if have >= release.size => break,
-                _ if have > best => (best, failures) = (have, 0),
-                Err(e) if failures + 1 == MAX_FAILURES => return Err(e.context("the download stopped; it continues from here next time")),
-                _ if failures + 1 == MAX_FAILURES => bail!("the download was interrupted; it continues from here next time"),
-                _ => {
-                    failures += 1;
-                    std::thread::sleep(self.pause * failures);
-                }
+        for f in fs::read_dir(paths.downloads())?.flatten() {
+            if !f.file_name().to_str().is_some_and(|n| n.trim_end_matches(".part") == release.file) {
+                remove_if_exists(&f.path())?;
             }
         }
-        std::io::copy(&mut fs::File::open(&part)?, &mut hash)?;
-        if fs::metadata(&part)?.len() != release.size || hash.finalize().as_slice() != release.sha512 {
-            remove_if_exists(&part)?;
-            bail!("the downloaded file does not match the checksum that Canva publishes; it was deleted");
-        }
-        fs::rename(&part, &done)?;
-        Ok(done)
-    }
-
-    /// One request: adds to `part` what the server sends.
-    fn fetch(&self, release: &Release, part: &Path, progress: Progress) -> Result<()> {
-        let mut have = fs::metadata(part).map_or(0, |m| m.len());
-        let mut request = self.agent.get(format!("{}/{}", self.base, release.file)).config().timeout_recv_body(Some(REQUEST_TIME)).build();
-        if have > 0 {
-            request = request.header("Range", format!("bytes={have}-"));
-        }
-        let mut answer = request.call().context("the download failed")?;
-        let resumed = have > 0
-            && answer.status() == 206
-            && answer
-                .headers()
-                .get("content-range")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.starts_with(&format!("bytes {have}-")));
-        if !resumed {
-            ensure!(answer.status() == 200, "the download failed: the server answered {}", answer.status());
-            have = 0;
-        }
-        let mut file = fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).mode(0o600).open(part)?;
-        // One byte more than announced is enough to notice that the file is not the announced one.
-        let mut body = answer.body_mut().as_reader().take(release.size - have + 1);
-        let mut buf = vec![0; 256 << 10];
-        let mut shown = u64::MAX;
-        loop {
-            let percent = have * 100 / release.size;
-            if percent != shown {
-                shown = percent;
-                progress(&format!("Downloading Canva {}: {percent}% of {} MB", release.version, release.size / 1_000_000));
-            }
-            let n = body.read(&mut buf).context("the connection was interrupted")?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n])?;
-            have += n as u64;
-        }
-        file.sync_all()?;
-        Ok(())
+        let file = File {
+            url: format!("{}/{}", self.base, release.file),
+            name: &release.file,
+            size: release.size,
+            sum: Sum::Sha512(release.sha512.clone()),
+            what: format!("Canva {}", release.version),
+            publisher: "Canva",
+        };
+        self.client.download(&paths.downloads(), &file, progress)
     }
 
     /// Installs the current release, or updates to it. None when it is already there.

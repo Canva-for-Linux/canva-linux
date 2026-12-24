@@ -522,15 +522,12 @@ static void link_runtime(void)
     if (symlink(RUNTIME, p) && errno != EEXIST)
         return;
     snprintf(p, sizeof p, "%s/current", base);
-    int first = !symlink("system", p); /* a build the user chose stays in use */
+    if (symlink("system", p) && errno != EEXIST) /* a build the user chose stays in use */
+        return;
     char now[16];
     ssize_t len = readlink(p, now, sizeof now);
     if (len == 6 && !memcmp(now, "system", 6))
         setenv("DARLING_NONROOT", "1", 1); /* its files are root's: this lets a guest change its own copy of them */
-    if (!first)
-        return;
-    char *soft[] = {MANAGER, "config", "--gpu", "software", NULL};
-    run_quiet(soft, 1); /* first start on this account: the drawing path that works everywhere */
 }
 
 /* xdg-open outside the big desktops does not unquote the program name, so the

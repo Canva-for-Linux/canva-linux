@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Host {
@@ -39,33 +39,44 @@ fn gpus() -> Vec<String> {
         if !name.starts_with("card") || name.contains('-') {
             continue;
         }
-        let Ok(uevent) = fs::read_to_string(e.path().join("device/uevent")) else { continue };
-        let vendor = match field(&uevent, "PCI_ID", '=').as_deref().and_then(|i| i.split(':').next()) {
-            Some("10DE") => "NVIDIA",
-            Some("8086") => "Intel",
-            Some("1002") => "AMD",
-            _ => "GPU",
-        };
-        out.push(format!(
-            "{vendor} {} (driver {})",
-            field(&uevent, "PCI_ID", '=').unwrap_or_default(),
-            field(&uevent, "DRIVER", '=').unwrap_or_default()
-        ));
+        out.extend(card(&e.path()));
     }
     out.sort();
     out
 }
 
+/// What the graphics card of an entry in /sys/class/drm is.
+pub(crate) fn card(entry: &Path) -> Option<String> {
+    let uevent = fs::read_to_string(entry.join("device/uevent")).ok()?;
+    let vendor = match field(&uevent, "PCI_ID", '=').as_deref().and_then(|i| i.split(':').next()) {
+        Some("10DE") => "NVIDIA",
+        Some("8086") => "Intel",
+        Some("1002") => "AMD",
+        _ => "GPU",
+    };
+    Some(format!(
+        "{vendor} {} (driver {})",
+        field(&uevent, "PCI_ID", '=').unwrap_or_default(),
+        field(&uevent, "DRIVER", '=').unwrap_or_default()
+    ))
+}
+
+fn vulkan_manifests() -> Vec<PathBuf> {
+    let dirs = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten());
+    let mut files: Vec<_> = dirs.map(|e| e.path()).collect();
+    files.sort();
+    files
+}
+
 impl Host {
+    pub(crate) fn vulkan_manifests(&self) -> Vec<PathBuf> {
+        vulkan_manifests()
+    }
+
     pub fn detect() -> Self {
         let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        let mut vulkan = Vec::new();
-        for d in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"] {
-            for e in fs::read_dir(d).into_iter().flatten().flatten() {
-                vulkan.push(e.file_name().to_string_lossy().trim_end_matches(".json").to_owned());
-            }
-        }
+        let mut vulkan: Vec<_> = vulkan_manifests().iter().filter_map(|f| Some(f.file_stem()?.to_string_lossy().into_owned())).collect();
         vulkan.sort();
         let nvidia = read("/proc/driver/nvidia/version");
         Self {

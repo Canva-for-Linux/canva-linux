@@ -17,9 +17,18 @@ Comment:
  A build of Darling with changes for Canva. Its source is at
  https://github.com/Canva-for-Linux/darling-canva and its license in
  usr/lib/canva-linux/runtime/LICENSE; the parts it is made of keep the
- licenses named in the source. One library was changed after the build; the
- change is patches/0001-linux-build-the-epoll-text-only-when-debugging.patch
- in the source of this package.
+ licenses named in the source. packaging/runtime/build.sh in the source of
+ this package made the final build; its changes are in patches/.
+
+Files: usr/lib/canva-linux/runtime/lib/libLLVM.so.18.1
+ usr/lib/canva-linux/runtime/lib/compat/*
+Copyright: The LLVM contributors, and the authors of libedit, libbsd, libmd,
+ libffi, libxml2 and ICU
+License: various
+ Unchanged libraries of Ubuntu 24.04, except for the path on which they search
+ each other. LLVM is under Apache-2.0 with the LLVM exceptions, the others
+ under BSD, MIT and similar terms. The full texts are in
+ usr/lib/canva-linux/runtime/share/doc/canva-linux-runtime.
 
 License: GPL-3.0-or-later
  This program is free software: you can redistribute it and/or modify it under

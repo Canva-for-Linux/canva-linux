@@ -3,7 +3,14 @@
 `canva-linux diagnose` lists what is missing. `canva-linux diagnose --json` gives a report without credentials that can be
 attached to an issue. The log of each start is in `~/.local/state/canva-linux/logs`.
 
-**"Darling is not installed"** Install Darling, or add a build: `canva-linux runtime add darling.tar.xz --name nightly`.
+**"Darling is not installed"** Get the build that belongs to this program: `canva-linux runtime update`.
+
+**"Canva was not started, because its web pages could not be confined"** The reason is in the message:
+
+- *this Darling build cannot confine web pages*: it is older than this program. `canva-linux runtime update` gets the right one.
+- *Landlock (Linux 6.2 or later, enabled at boot)*: update the kernel, or add `landlock` to its `lsm=` parameter; `cat /sys/kernel/security/lsm` shows what is on.
+
+`canva-linux config --sandbox off` starts Canva without. Then a flaw in Chromium is enough for a web page to reach your files.
 
 **"this Darling is too old"** `darling status --json` is needed, which exists since late 2026.
 
@@ -28,6 +35,10 @@ number shown.
 Else try `canva-linux config --gpu software`, stop Darling and start again. If it helps, the
 graphics path is at fault; put the log and your driver version in the report.
 
+**Canva draws in software although there is a graphics card** `canva-linux diagnose` gives the reason. After three crashes of the graphics process the
+program stays with software until the driver, Canva or the program itself is updated. To try again now: `canva-linux config --gpu auto`, then restart Canva.
+If software is the choice "in the settings" and you did not make it: versions before 0.1.3 made it for everyone. The same command changes it.
+
 **Another display backend** `canva-linux config --display x11`, then `canva-linux stop`. The container keeps the
 environment it was started with, so the change needs a restart of it.
 
@@ -38,4 +49,9 @@ environment it was started with, so the change needs a restart of it.
 **A missing macOS function** `canva-linux config --collect-missing-symbols true` has Darling list all of them in
 `/private/tmp/canva-missing-symbols.tsv` inside the prefix during the next start. Turn it off afterwards.
 
-**An update made it worse** `canva-linux rollback` for Canva, `canva-linux runtime rollback` for Darling.
+**An update made it worse** `canva-linux rollback` for Canva, `canva-linux program rollback` for this program, `canva-linux runtime rollback` for
+Darling.
+
+**This program does not update itself** `canva-linux program check` says why, and `canva-linux program history` shows what happened before. If the system cannot ask
+for your password, because no polkit agent runs in your desktop, use a terminal: `canva-linux program update`.
+A version that failed, or that you went back from, is not installed by itself again.

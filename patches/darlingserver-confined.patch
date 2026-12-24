@@ -1,0 +1,566 @@
+diff --git a/duct-tape/CMakeLists.txt b/duct-tape/CMakeLists.txt
+index 1a28192..a1469bd 100644
+--- a/duct-tape/CMakeLists.txt
++++ b/duct-tape/CMakeLists.txt
+@@ -279,6 +279,7 @@ add_library(darlingserver_duct_tape STATIC
+ 	src/locks.c
+ 	src/memory.c
+ 	src/task.c
++	src/confined.c
+ 	src/thread.c
+ 	src/timer.c
+ 	src/traps.c
+diff --git a/duct-tape/include/darlingserver/duct-tape/confined.h b/duct-tape/include/darlingserver/duct-tape/confined.h
+new file mode 100644
+index 0000000..86f0b6b
+--- /dev/null
++++ b/duct-tape/include/darlingserver/duct-tape/confined.h
+@@ -0,0 +1,23 @@
++#ifndef _DARLINGSERVER_DUCT_TAPE_CONFINED_H_
++#define _DARLINGSERVER_DUCT_TAPE_CONFINED_H_
++
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct dtape_task;
++
++/**
++ * Marks a task whose Linux process runs under a system call filter of its own. From then on it can send messages
++ * only to its own kernel objects, to the ports it was given, and, of launchd, name lookups of a short list.
++ * There is no way back.
++ */
++void dtape_task_set_confined(struct dtape_task* task);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // _DARLINGSERVER_DUCT_TAPE_CONFINED_H_
+diff --git a/duct-tape/internal-include/darlingserver/duct-tape/confined_message.h b/duct-tape/internal-include/darlingserver/duct-tape/confined_message.h
+new file mode 100644
+index 0000000..25178e3
+--- /dev/null
++++ b/duct-tape/internal-include/darlingserver/duct-tape/confined_message.h
+@@ -0,0 +1,10 @@
++#ifndef _DARLINGSERVER_DUCT_TAPE_CONFINED_MESSAGE_H_
++#define _DARLINGSERVER_DUCT_TAPE_CONFINED_MESSAGE_H_
++
++#include <stdbool.h>
++#include <ipc/ipc_kmsg.h>
++
++// whether the current task may send this message, which ipc_kmsg_copyin() has taken in
++bool dtape_confined_may_send(ipc_kmsg_t kmsg);
++
++#endif // _DARLINGSERVER_DUCT_TAPE_CONFINED_MESSAGE_H_
+diff --git a/duct-tape/internal-include/darlingserver/duct-tape/task.h b/duct-tape/internal-include/darlingserver/duct-tape/task.h
+index 7510a2d..c839ccd 100644
+--- a/duct-tape/internal-include/darlingserver/duct-tape/task.h
++++ b/duct-tape/internal-include/darlingserver/duct-tape/task.h
+@@ -44,6 +44,9 @@ struct dtape_task {
+ 	unsigned sigexc_stops;
+ 	int sigexc_stop_signal;
+ 	bool sigexc_stop_unreported;
++	// see confined.h
++	bool confined;
++	uint32_t confined_denials;
+ 	struct task xnu_task;
+ };
+ 
+diff --git a/duct-tape/src/confined.c b/duct-tape/src/confined.c
+new file mode 100644
+index 0000000..cb10b5c
+--- /dev/null
++++ b/duct-tape/src/confined.c
+@@ -0,0 +1,138 @@
++/**
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2026 Mrmariix
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++// The Mach side of a confined process (see DarlingServer::Process::confined). Linux keeps such a process from the
++// files, processes and network of the host, but its Mach messages go through this server, which is not confined:
++// without these rules it could write to the memory of the browser process or have launchd start a program for it.
++
++#include <darlingserver/duct-tape/stubs.h>
++#include <darlingserver/duct-tape/task.h>
++#include <darlingserver/duct-tape/log.h>
++#include <darlingserver/duct-tape/confined.h>
++#include <darlingserver/duct-tape/confined_message.h>
++
++#include <ipc/ipc_port.h>
++#include <ipc/ipc_space.h>
++#include <kern/ipc_kobject.h>
++#include <kern/task.h>
++#include <kern/thread.h>
++
++#include <mach/ndr.h>
++#include <string.h>
++
++// job_mig_look_up2 in launchd's job.defs: subsystem 400, fifth routine
++#define LAUNCHD_LOOK_UP2 404
++#define LAUNCHD_NAME_LENGTH 128
++
++void dtape_task_set_confined(dtape_task_t* task) {
++	__atomic_store_n(&task->confined, true, __ATOMIC_RELEASE);
++}
++
++// "<bundle identifier>.MachPortRendezvousServer.<pid>": how a Chromium process gets its ports from the browser process,
++// which checks who asks. A renderer works without any other service, so it reaches none: many would act for it
++// outside its confinement.
++static bool name_allowed(const char* name) {
++	return strstr(name, ".MachPortRendezvousServer.") != NULL;
++}
++
++// a process that keeps trying does not fill the disk
++static bool should_log(void) {
++	return __atomic_fetch_add(&dtape_task_for_xnu_task(current_task())->confined_denials, 1, __ATOMIC_RELAXED) < 32;
++}
++
++static bool kernel_object_allowed(ipc_port_t port, mach_msg_id_t id) {
++	task_t self = current_task();
++
++	switch (ip_kotype(port)) {
++		case IKOT_TASK_CONTROL:
++		case IKOT_TASK_READ:
++		case IKOT_TASK_INSPECT:
++		case IKOT_TASK_NAME:
++			return ipc_kobject_get(port) == self;
++
++		case IKOT_THREAD_CONTROL:
++		case IKOT_THREAD_READ:
++		case IKOT_THREAD_INSPECT: {
++			thread_t thread = ipc_kobject_get(port);
++			return thread != THREAD_NULL && thread->task == self;
++		}
++
++		case IKOT_HOST:
++		case IKOT_CLOCK:
++		case IKOT_SEMAPHORE:
++		case IKOT_NAMED_ENTRY:
++		case IKOT_TIMER:
++		case IKOT_VOUCHER:
++		case IKOT_WORK_INTERVAL:
++		case IKOT_EVENTLINK:
++		case IKOT_FILEPORT:
++			return true;
++
++		// mach_host_self() is the privileged port here. What macOS answers on the ordinary one is allowed (subsystem
++		// mach_host): versions, sizes and statistics
++		case IKOT_HOST_PRIV:
++			return id >= 200 && id < 300;
++
++		// the rest of the privileged host port (subsystem host_priv) and the processor sets give out the task ports of every process
++		default:
++			return false;
++	}
++}
++
++bool dtape_confined_may_send(ipc_kmsg_t kmsg) {
++	mach_msg_header_t* header = kmsg->ikm_header;
++	ipc_port_t port = header->msgh_remote_port;
++	bool allowed = true;
++	bool launchd = false;
++	int kotype;
++
++	if (!__atomic_load_n(&dtape_task_for_xnu_task(current_task())->confined, __ATOMIC_ACQUIRE) || !IP_VALID(port)) {
++		return true;
++	}
++
++	ip_lock(port);
++	kotype = ip_kotype(port);
++	if (ip_active(port)) {
++		if (kotype != IKOT_NONE) {
++			allowed = kernel_object_allowed(port, header->msgh_id);
++		} else if (port->ip_receiver_name != MACH_PORT_NULL && port->ip_receiver != NULL && port->ip_receiver != ipc_space_kernel) {
++			task_t receiver = port->ip_receiver->is_task;
++			launchd = receiver != TASK_NULL && dtape_task_for_xnu_task(receiver)->saved_pid == 1;
++		}
++	}
++	ip_unlock(port);
++
++	if (launchd) {
++		// the fixed part of the request: header, NDR record, name
++		const char* name = (const char*)(header + 1) + sizeof(NDR_record_t);
++
++		allowed = header->msgh_id == LAUNCHD_LOOK_UP2 && !(header->msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
++			header->msgh_size >= sizeof(*header) + sizeof(NDR_record_t) + LAUNCHD_NAME_LENGTH &&
++			strnlen(name, LAUNCHD_NAME_LENGTH) < LAUNCHD_NAME_LENGTH && name_allowed(name);
++		if (!allowed && should_log()) {
++			dtape_log_error("confined process %u: launchd request %d denied (%.*s)", dtape_task_for_xnu_task(current_task())->saved_pid,
++				header->msgh_id, header->msgh_id == LAUNCHD_LOOK_UP2 ? LAUNCHD_NAME_LENGTH : 0, name);
++		}
++	} else if (!allowed && should_log()) {
++		dtape_log_error("confined process %u: message %d to a kernel object of type %d denied",
++			dtape_task_for_xnu_task(current_task())->saved_pid, header->msgh_id, kotype);
++	}
++
++	return allowed;
++}
+diff --git a/duct-tape/src/task.c b/duct-tape/src/task.c
+index e2e6cca..3091c2d 100644
+--- a/duct-tape/src/task.c
++++ b/duct-tape/src/task.c
+@@ -293,6 +293,9 @@ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void*
+ 	task->saved_pid = nsid;
+ 	task->architecture = architecture;
+ 	task->has_sigexc = false;
++	// the server sets it again after an exec, before the new image runs
++	task->confined = parent_task != NULL && parent_task->confined;
++	task->confined_denials = 0;
+ 	libsimple_lock_init(&task->sigexc_stop_lock);
+ 	task->sigexc_stops = 0;
+ 	task->sigexc_stop_signal = 0;
+diff --git a/duct-tape/xnu/osfmk/ipc/mach_msg.c b/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index 4a43dd0..e2f1643 100644
+--- a/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -113,6 +113,9 @@
+ 
+ #include <sys/kdebug.h>
+ 
++#ifdef __DARLING__
++#include <darlingserver/duct-tape/confined_message.h>
++#endif
+ #ifdef __DARLING__
+ #include <darlingserver/duct-tape/thread.h>
+ #include <darlingserver/duct-tape/memory.h>
+@@ -774,7 +777,11 @@ mach_msg_overwrite_trap(
+ 		dthread->kobject_restart_requested = false;
+ #endif /* __DARLING__ */
+ 
+-		mr = ipc_kmsg_send(kmsg, option, msg_timeout);
++		if (dtape_confined_may_send(kmsg)) {
++			mr = ipc_kmsg_send(kmsg, option, msg_timeout);
++		} else {
++			mr = MACH_SEND_INVALID_RIGHT;
++		}
+ 
+ #ifdef __DARLING__
+ 		boolean_t restart = dthread->kobject_restart_requested;
+diff --git a/internal-include/darlingserver/call.hpp b/internal-include/darlingserver/call.hpp
+index 8c31044..93feba0 100644
+--- a/internal-include/darlingserver/call.hpp
++++ b/internal-include/darlingserver/call.hpp
+@@ -80,6 +80,9 @@ namespace DarlingServer {
+ 		std::shared_ptr<Thread> thread() const;
+ 
+ 		virtual void processCall() = 0;
++		// whether a confined process (see `Process::confined`) may make this call; true for every other process
++		bool allowedByConfinement() const;
++		virtual void sendRefusal(int resultCode) = 0;
+ 
+ 		virtual void sendBasicReply(int resultCode);
+ 		// A refused Call owns no thread slot, so its reply must be published directly.
+diff --git a/internal-include/darlingserver/process.hpp b/internal-include/darlingserver/process.hpp
+index 66ed44c..65469bd 100644
+--- a/internal-include/darlingserver/process.hpp
++++ b/internal-include/darlingserver/process.hpp
+@@ -206,6 +206,9 @@ namespace DarlingServer {
+ 		dserver_cs_state_t _csState;
+ 		std::shared_ptr<const CodeSigning::Image> _csImage;
+ 		bool _csMayRegister = false;
++		std::atomic<bool> _confined = false;
++		std::atomic<unsigned> _denials = 0;
++		void _updateConfinementLocked();
+ 		void _resetCodeSigningState();
+ 
+ #if DSERVER_EXTENDED_DEBUG
+@@ -408,6 +411,11 @@ namespace DarlingServer {
+ 		 * process's forked children and the images it execs stay marked.
+ 		 */
+ 		void markSandboxed();
++		// Whether the process runs under a system call filter that it does not share with the server: a program
++		// that has given up its access to the host before its macOS image started. Linux keeps such a filter
++		// until the process ends, so neither the process nor what it executes can clear this.
++		bool confined() const { return _confined; }
++		unsigned countDenial() { return _denials++; }
+ 
+ 		std::string executablePath() const;
+ 		void setExecutablePath(std::string path);
+diff --git a/scripts/generate-rpc-wrappers.py b/scripts/generate-rpc-wrappers.py
+index bb688c0..0db7392 100755
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -1688,6 +1688,13 @@ for call in calls:
+ 	internal_header.write("\t\t\t} \\\n")
+ 	internal_header.write("\t\t}; \\\n")
+ 
++	# the answer to a call that a confined process may not make: a code and nothing else
++	refusal = "".join(", " + ("-1" if is_fd(param) else "{}") for param in reply_parameters)
++	internal_header.write("\tpublic: \\\n")
++	internal_header.write("\t\tvoid sendRefusal(int resultCode) override { \\\n")
++	internal_header.write("\t\t\t_sendReply(resultCode" + refusal + "); \\\n")
++	internal_header.write("\t\t}; \\\n")
++
+ 	if len(reply_parameters) == 0:
+ 		internal_header.write("\tpublic: \\\n")
+ 		internal_header.write("\t\tvoid sendBasicReply(int resultCode) override { \\\n")
+diff --git a/src/call.cpp b/src/call.cpp
+index 8e00b28..2c6cb1d 100644
+--- a/src/call.cpp
++++ b/src/call.cpp
+@@ -167,6 +167,9 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		}
+ 
+ 		thread->setAddress(requestMessage.address());
++	} else if (auto sender = processRegistry().lookupEntryByID(requestMessage.pid()); sender && (*sender)->confined()) {
++		// the unmanaged calls list the ports and messages of any process
++		throw std::invalid_argument("Unmanaged call from a confined process");
+ 	}
+ 
+ 	if (callLog.enabled(Log::Type::Debug)) {
+@@ -390,6 +393,27 @@ std::shared_ptr<DarlingServer::Thread> DarlingServer::Call::thread() const {
+ 	return _thread.lock();
+ };
+ 
++bool DarlingServer::Call::allowedByConfinement() const {
++	auto thread = _thread.lock();
++	auto process = thread ? thread->process() : nullptr;
++	if (!process || !process->confined()) {
++		return true;
++	}
++
++	switch (static_cast<dserver_callnum_t>(number())) {
++		// what the process does to itself and to the ports it holds
++#include "confined-calls.inc"
++			return true;
++
++		// tracing, other processes, the consoles and settings of the system, network devices, new processes, and
++		// every call added later until somebody decides about it
++		default:
++			if (process->countDenial() < 32) // a process that keeps trying does not fill the disk
++				callLog.error() << *process << ": confined, call " << dserver_callnum_to_string(static_cast<dserver_callnum_t>(number())) << " denied" << callLog.endLog;
++			return false;
++	}
++};
++
+ void DarlingServer::Call::sendBasicReply(int resultCode) {
+ 	throw std::runtime_error("This call cannot send a basic reply");
+ };
+diff --git a/src/confined-calls.inc b/src/confined-calls.inc
+new file mode 100644
+index 0000000..b1e3c36
+--- /dev/null
++++ b/src/confined-calls.inc
+@@ -0,0 +1,111 @@
++		case dserver_callnum_checkin:
++		case dserver_callnum_checkout:
++		case dserver_callnum_vchroot_path:
++		case dserver_callnum_kprintf:
++		case dserver_callnum_started_suspended:
++		case dserver_callnum_stopped_at_start:
++		case dserver_callnum_get_tracer:
++		case dserver_callnum_uidgid:
++		case dserver_callnum_set_thread_handles:
++		case dserver_callnum_mldr_path:
++		case dserver_callnum_sigprocess:
++		case dserver_callnum_task_is_64_bit:
++		case dserver_callnum_interrupt_enter:
++		case dserver_callnum_interrupt_exit:
++		case dserver_callnum_set_dyld_info:
++		case dserver_callnum_stop_after_exec:
++		case dserver_callnum_tid_for_thread:
++		case dserver_callnum_thread_suspended:
++		case dserver_callnum_s2c_perform:
++		case dserver_callnum_set_executable_path:
++		case dserver_callnum_get_executable_path:
++		case dserver_callnum_groups:
++		case dserver_callnum_kqchan_mach_port_open:
++		case dserver_callnum_pthread_kill:
++		case dserver_callnum_pthread_canceled:
++		case dserver_callnum_pthread_testcancel:
++		case dserver_callnum_pthread_markcancel:
++		case dserver_callnum_task_self_trap:
++		case dserver_callnum_host_self_trap:
++		case dserver_callnum_thread_self_trap:
++		case dserver_callnum_mach_reply_port:
++		case dserver_callnum_thread_get_special_reply_port:
++		case dserver_callnum_mach_msg_overwrite:
++		case dserver_callnum_mach_msg_overwrite_aux:
++		case dserver_callnum_mach_port_deallocate:
++		case dserver_callnum_mach_port_allocate:
++		case dserver_callnum_mach_port_mod_refs:
++		case dserver_callnum_mach_port_move_member:
++		case dserver_callnum_mach_port_insert_right:
++		case dserver_callnum_mach_port_insert_member:
++		case dserver_callnum_mach_port_extract_member:
++		case dserver_callnum_mach_port_construct:
++		case dserver_callnum_mach_port_destruct:
++		case dserver_callnum_mach_port_guard:
++		case dserver_callnum_mach_port_unguard:
++		case dserver_callnum_mach_port_request_notification:
++		case dserver_callnum_mach_port_get_attributes:
++		case dserver_callnum_mach_port_type:
++		case dserver_callnum_task_for_pid:
++		case dserver_callnum_task_name_for_pid:
++		case dserver_callnum_task_read_for_pid:
++		case dserver_callnum_task_inspect_for_pid:
++		case dserver_callnum_pid_for_task:
++		case dserver_callnum_mach_vm_allocate:
++		case dserver_callnum_mach_vm_deallocate:
++		case dserver_callnum_semaphore_signal:
++		case dserver_callnum_semaphore_signal_all:
++		case dserver_callnum_semaphore_wait:
++		case dserver_callnum_semaphore_wait_signal:
++		case dserver_callnum_semaphore_timedwait:
++		case dserver_callnum_semaphore_timedwait_signal:
++		case dserver_callnum_mach_eventlink_signal:
++		case dserver_callnum_mach_eventlink_wait_until:
++		case dserver_callnum_mach_eventlink_signal_wait_until:
++		case dserver_callnum_mk_timer_create:
++		case dserver_callnum_mk_timer_destroy:
++		case dserver_callnum_mk_timer_arm:
++		case dserver_callnum_mk_timer_cancel:
++		case dserver_callnum_psynch_cvbroad:
++		case dserver_callnum_psynch_cvclrprepost:
++		case dserver_callnum_psynch_cvsignal:
++		case dserver_callnum_psynch_cvwait:
++		case dserver_callnum_psynch_mutexdrop:
++		case dserver_callnum_psynch_mutexwait:
++		case dserver_callnum_psynch_rw_rdlock:
++		case dserver_callnum_psynch_rw_unlock:
++		case dserver_callnum_psynch_rw_wrlock:
++		case dserver_callnum_fileport_makeport:
++		case dserver_callnum_fileport_makefd:
++		case dserver_callnum_get_system_config:
++		case dserver_callnum_get_platform_identity:
++		case dserver_callnum_cs_register_image:
++		case dserver_callnum_cs_get_state:
++		case dserver_callnum_cs_has_launch_requirement:
++		case dserver_callnum_cs_register_launch_image:
++		case dserver_callnum_cs_copy_entitlements:
++		case dserver_callnum_cs_update_flags:
++		case dserver_callnum_cs_deny_attach:
++		case dserver_callnum_cs_verify_image:
++		case dserver_callnum_cs_mark_sandboxed:
++		case dserver_callnum_mach_generate_activity_id:
++		case dserver_callnum_set_executable_uuid:
++		case dserver_callnum_get_executable_uuid:
++		case dserver_callnum_mach_sq_attach:
++		case dserver_callnum_mach_msg_sq_receive:
++		case dserver_callnum_process_uidgid:
++		case dserver_callnum_host_create_mach_voucher:
++		case dserver_callnum_mach_voucher_extract_attr_recipe:
++		case dserver_callnum_thread_set_voucher:
++		case dserver_callnum_thread_set_requested_qos:
++		case dserver_callnum_set_executable_platform:
++		case dserver_callnum_get_executable_platform:
++		case dserver_callnum_get_process_unique_identifiers:
++		case dserver_callnum_cs_get_executable_hashes:
++		case dserver_callnum_work_interval_ctl:
++		case dserver_callnum_work_interval_instance:
++		case dserver_callnum_get_process_responsibility:
++		case dserver_callnum_cs_verify_dyld_cache:
++		case dserver_callnum_dataless_materialization:
++		case dserver_callnum_register_shared_memory:
++		case dserver_callnum_unregister_shared_memory:
+diff --git a/src/process.cpp b/src/process.cpp
+index 9177ef4..277dba8 100644
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -47,6 +47,7 @@
+ #include <vector>
+ 
+ #include "procmap-query.h"
++#include <darlingserver/duct-tape/confined.h>
+ 
+ static DarlingServer::Log processLog("process");
+ 
+@@ -558,6 +559,11 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture, bool isFor
+ 		_completeExecCheckoutLocked();
+ 	}
+ 
++	// a check-in is the first thing the loader does, before any code of the macOS image runs
++	if (fromMainThread) {
++		_updateConfinementLocked();
++	}
++
+ 	lock.unlock();
+ 
+ 	if (didExec) {
+@@ -1472,6 +1478,34 @@ void DarlingServer::Process::denyAttach() {
+ 	_csState.darling_flags |= DSERVER_CS_DENY_ATTACH;
+ };
+ 
++// the number of system call filters of a process, -1 if it cannot be known
++static int systemCallFilters(const std::string& pid) {
++	std::ifstream status("/proc/" + pid + "/status");
++	std::string line;
++	int mode = -1;
++	while (std::getline(status, line)) {
++		if (line.rfind("Seccomp:", 0) == 0) {
++			mode = std::atoi(line.c_str() + sizeof("Seccomp:") - 1);
++		} else if (line.rfind("Seccomp_filters:", 0) == 0) {
++			return std::atoi(line.c_str() + sizeof("Seccomp_filters:") - 1);
++		}
++	}
++	return mode; // Linux before 5.9, or without seccomp
++}
++
++void DarlingServer::Process::_updateConfinementLocked() {
++	static const int own = systemCallFilters("self");
++	if (_confined) {
++		dtape_task_set_confined(_dtapeTask);
++		return;
++	}
++	if (systemCallFilters(std::to_string(_pid)) > own) {
++		_confined = true;
++		dtape_task_set_confined(_dtapeTask);
++		processLog.info() << *this << ": confined" << processLog.endLog;
++	}
++}
++
+ void DarlingServer::Process::markSandboxed() {
+ 	std::unique_lock lock(_rwlock);
+ 	_csState.darling_flags |= DSERVER_CS_SANDBOXED;
+diff --git a/src/server.cpp b/src/server.cpp
+index b1b795f..0f94a7f 100644
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -529,6 +529,12 @@ struct DTapeHooks {
+ 			return true;
+ 		}
+ 
++		// whatever the code signing policy: with this port it could run code outside its confinement
++		if (caller->confined() && caller != target) {
++			codeSigningLog.error() << "task_for_pid (flavor " << static_cast<int>(flavor) << ") by confined " << *caller << " for " << *target << " denied" << codeSigningLog.endLog;
++			return false;
++		}
++
+ 		PortFlavor portFlavor = PortFlavor::Control;
+ 		switch (flavor) {
+ 			case dtape_task_port_flavor_name:    portFlavor = PortFlavor::Name; break;
+diff --git a/src/thread.cpp b/src/thread.cpp
+index 9f189ad..4a04534 100644
+--- a/src/thread.cpp
++++ b/src/thread.cpp
+@@ -573,7 +573,11 @@ void DarlingServer::Thread::microthreadWorker() {
+ 	self->_currentContinuation = nullptr;
+ 	self->makePendingCallActive();
+ 	try {
+-		self->_activeCall->processCall();
++		if (self->_activeCall->allowedByConfinement()) {
++			self->_activeCall->processCall();
++		} else {
++			self->_activeCall->sendRefusal(-EPERM);
++		}
+ 	} catch (const std::exception& e) {
+ 		callThrew(self, e.what());
+ 	} catch (...) {

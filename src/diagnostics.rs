@@ -3,7 +3,7 @@ use crate::host::{find_program, Host};
 use crate::paths::Paths;
 use crate::redact::redact;
 use crate::runtime::Runtime;
-use crate::{desktop, installer, launcher, LAUNCHER_ID};
+use crate::{desktop, graphics, installer, launcher, sandbox, LAUNCHER_ID};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -73,6 +73,8 @@ pub fn report(paths: &Paths, config: &Config) -> Report {
             Err(e) => Err(format!("{e:#}")),
         },
     );
+    check("Web page sandbox", sandbox::describe(paths, runtime.as_ref().ok().map(|(r, _)| r), config));
+    check("Graphics", graphics::describe(paths, runtime.as_ref().ok().map(|(r, _)| r), config));
     if let Ok((_, s)) = &runtime {
         check(
             "Container mode",

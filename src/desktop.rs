@@ -76,8 +76,19 @@ fn quiet(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// Tells a user who started Canva from the menu, and so sees no terminal, that it failed.
-pub fn notify(text: &str) {
-    quiet("notify-send", &["--app-name=Canva for Linux", &format!("--icon={LAUNCHER_ID}"), "Canva did not start or ended", text]);
+pub fn notify_failure(text: &str) {
+    notify(LAUNCHER_ID, "Canva did not start or ended", text);
+}
+
+/// Does not wait: without a notification service in the session notify-send never returns.
+pub fn notify(icon: &str, title: &str, text: &str) {
+    let Some(program) = crate::host::find_program("notify-send") else { return };
+    let _ = Command::new(program)
+        .args(["--app-name=Canva for Linux", &format!("--icon={icon}"), "--", title, text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// The program to name in the menu entry: the packaged one when this is it, so that it survives an update.

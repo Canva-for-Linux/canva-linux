@@ -1,16 +1,21 @@
 //! The manager window.
 use adw::prelude::*;
 use anyhow::Result;
-use canva_linux::config::{Config, Display, Gpu};
+use canva_linux::config::{Config, Display, Gpu, ProgramUpdates};
 use canva_linux::diagnostics::{self, Report};
 use canva_linux::paths::{Lock, Paths};
 use canva_linux::runtime::{self, Runtime};
-use canva_linux::{desktop, feed, installer, launcher, prefix, redact, APP_ID};
+use canva_linux::update::{self, State, Updater};
+use canva_linux::{desktop, feed, graphics, installer, launcher, prefix, redact, APP_ID};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set when an update has replaced this program.
+static REPLACED: AtomicBool = AtomicBool::new(false);
 
 struct Ui {
     paths: Paths,
@@ -22,10 +27,15 @@ struct Ui {
     hero: adw::StatusPage,
     primary: gtk::Button,
     stop: gtk::Button,
-    rows: [adw::ActionRow; 4],
+    rows: [adw::ActionRow; 5],
     installed_only: RefCell<Vec<gtk::Widget>>,
     rollback: RefCell<Option<gtk::Widget>>,
     runtime_rollback: RefCell<Option<gtk::Widget>>,
+    /// Says that a new version of this program waits.
+    banner: adw::Banner,
+    program: adw::ActionRow,
+    program_back: RefCell<Option<gtk::Widget>>,
+    program_kind: Option<update::Kind>,
     checks: adw::PreferencesGroup,
     check_rows: RefCell<Vec<adw::ActionRow>>,
     host: adw::ActionRow,
@@ -48,7 +58,13 @@ pub fn run(paths: Paths) -> ExitCode {
         None => Ui::build(app, paths.clone()),
     });
     // Arguments were already read.
-    if app.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {
+    let result = app.run_with_args::<&str>(&[]);
+    // Only now: while this window exists, a new one would just bring it to the front.
+    drop(app);
+    if REPLACED.load(Ordering::Relaxed) {
+        let _ = Command::new(canva_linux::PACKAGED[0]).stdin(Stdio::null()).spawn();
+    }
+    if result == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -63,6 +79,11 @@ fn group(title: &str, rows: &[&adw::ActionRow]) -> adw::PreferencesGroup {
     let g = adw::PreferencesGroup::builder().title(title).build();
     rows.iter().for_each(|r| g.add(*r));
     g
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 fn ago(t: u64) -> String {
@@ -98,10 +119,20 @@ impl Ui {
             hero,
             primary,
             stop,
-            rows: [row("Darling", "…"), row("Graphics", "…"), row("Last launch", "…"), row("Sign-in links", "…")],
+            rows: [
+                row("Darling", "…"),
+                row("Graphics", "…"),
+                row("Web page sandbox", "…"),
+                row("Last launch", "…"),
+                row("Sign-in links", "…"),
+            ],
             installed_only: Default::default(),
             rollback: Default::default(),
             runtime_rollback: Default::default(),
+            banner: adw::Banner::builder().button_label("Install").build(),
+            program: row("Version", ""),
+            program_back: Default::default(),
+            program_kind: update::Kind::detect(),
             checks: adw::PreferencesGroup::builder().title("Checks").build(),
             check_rows: Default::default(),
             host: row("This computer", "…"),
@@ -125,9 +156,24 @@ impl Ui {
         ui.window.present();
         ui.refresh();
         let c = Config::load(&ui.paths).unwrap_or_default();
-        if feed::check_due(&ui.paths, &c) && !launcher::is_running(&ui.paths) {
-            ui.install_latest(true);
+        if !launcher::is_running(&ui.paths) {
+            if feed::check_due(&ui.paths, &c) {
+                ui.install_latest(true);
+            } else if c.program_updates == ProgramUpdates::Automatic {
+                ui.update_program(true);
+            }
         }
+        let u = ui.clone();
+        ui.banner.connect_button_clicked(move |_| if u.program_kind.is_some() { u.update_program(false) } else { u.open_releases() });
+        ui.look_for_program();
+        let u = Rc::downgrade(&ui);
+        glib::timeout_add_seconds_local(15 * 60, move || match u.upgrade() {
+            Some(u) => {
+                u.look_for_program();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
         // Notices that Canva was closed, without watching all the time.
         let u = Rc::downgrade(&ui);
         ui.window.connect_is_active_notify(move |w| {
@@ -227,6 +273,38 @@ impl Ui {
                 Ok(format!("{} {}", "Using", runtime::rollback(p)?))
             })
         });
+        let check = self.action("New versions", "", "Check now", None, |u| {
+            u.task(|p, _, say| {
+                let u = Updater::official();
+                Ok(match u.prepare(p, say)? {
+                    Some(r) if u.kind.is_some() => format!("Version {} is ready to install", r.version),
+                    Some(r) => format!("Version {} is available", r.version),
+                    None => "This is the newest version".into(),
+                })
+            })
+        });
+        check.set_subtitle(&format!("From {}, {}", update::SITE.trim_start_matches("https://"), Updater::official().trust()));
+        let program_back = self.action("Earlier version", "The one that the last update replaced", "Go back", None, |u| {
+            u.ask("Go back to the earlier version?", "Your settings, Canva and your sign-in stay.", "Go back", |u| {
+                u.replace_program(false, |p, c, say| Updater::official().rollback(p, c, say).map(Some))
+            })
+        });
+        let matching = self.action("Matching Darling build", "The one that belongs to this version", "Get", None, |u| {
+            u.task(|p, c, say| {
+                Ok(match Updater::official().update_runtime(p, c, say)? {
+                    Some(n) => format!("Using {n}"),
+                    None => "It is in use already".into(),
+                })
+            })
+        });
+        let history = self.action("Earlier updates", "", "Show", None, |u| {
+            let events: Vec<_> = State::load(&u.paths).history.iter().rev().map(|e| format!("{}\n{}", ago(e.at), e.describe())).collect();
+            let text = if events.is_empty() { "None yet".into() } else { events.join("\n\n") };
+            let d = adw::AlertDialog::new(Some("Updates of Canva for Linux"), Some(&text));
+            d.add_response("ok", "Close");
+            d.present(Some(&u.window));
+        });
+        *self.program_back.borrow_mut() = Some(program_back.clone().upcast());
         *self.installed_only.borrow_mut() = [&repair, &remove, &backup].map(|r| r.clone().upcast()).into();
         *self.rollback.borrow_mut() = Some(back.clone().upcast());
         *self.runtime_rollback.borrow_mut() = Some(old.clone().upcast());
@@ -237,7 +315,8 @@ impl Ui {
             &[
                 &group("Canva", &[&install, &file, &repair, &back, &folder, &logs, &remove]),
                 &group("Data", &[&backup, &restore]),
-                &group("Darling", &[&add, &old]),
+                &group("Darling", &[&matching, &add, &old]),
+                &group("Canva for Linux", &[&self.program, &check, &program_back, &history]),
             ],
         );
         self.settings();
@@ -267,6 +346,7 @@ impl Ui {
         header.pack_end(&about);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
+        view.add_top_bar(&self.banner);
         view.add_top_bar(&self.busy);
         view.set_content(Some(&self.stack));
         let bar = adw::ViewSwitcherBar::builder().stack(&self.stack).build();
@@ -287,7 +367,7 @@ impl Ui {
         };
         let auto = "Automatic";
         let display = combo("Display", "Automatic uses Wayland when the session has it", &[auto, "Wayland", "X11"], now.display as usize);
-        let gpu = combo("Graphics", "Software is slower, and helps when the window stays empty", &[auto, "Software"], now.gpu as usize);
+        let gpu = combo("Graphics", "Automatic uses the graphics card, and software if that fails", &[auto, "Software"], now.gpu as usize);
         let scales = [None, Some(1.0), Some(1.25), Some(1.5), Some(1.75), Some(2.0)];
         let scale = combo(
             "Scale",
@@ -322,7 +402,11 @@ impl Ui {
         let f = change(Box::new(move |c| c.display = [Display::Auto, Display::Wayland, Display::X11][r.selected().min(2) as usize]));
         display.connect_selected_notify(move |_| f());
         let r = gpu.clone();
-        let f = change(Box::new(move |c| c.gpu = [Gpu::Auto, Gpu::Software][r.selected().min(1) as usize]));
+        let p = self.paths.clone();
+        let f = change(Box::new(move |c| {
+            c.gpu = [Gpu::Auto, Gpu::Software][r.selected().min(1) as usize];
+            let _ = graphics::forget(&p);
+        }));
         gpu.connect_selected_notify(move |_| f());
         let r = scale.clone();
         let f = change(Box::new(move |c| c.scale = scales[r.selected().min(5) as usize]));
@@ -333,8 +417,31 @@ impl Ui {
         let r = update.clone();
         let f = change(Box::new(move |c| c.auto_update = r.is_active()));
         update.connect_active_notify(move |_| f());
+        let program = combo(
+            "Updates of Canva for Linux",
+            "This program itself. Automatic installs when Canva is closed, and asks for your password",
+            &["Off", "Tell me", auto],
+            now.program_updates as usize,
+        );
+        let hours = [6, 24, 24 * 7];
+        let interval = combo(
+            "Look for them",
+            "",
+            &["Every 6 hours", "Once a day", "Once a week"],
+            hours.iter().position(|h| *h >= now.program_update_hours).unwrap_or(2),
+        );
+        let r = program.clone();
+        let f = change(Box::new(move |c| {
+            c.program_updates = [ProgramUpdates::Off, ProgramUpdates::Notify, ProgramUpdates::Automatic][r.selected().min(2) as usize]
+        }));
+        program.connect_selected_notify(move |_| f());
+        let r = interval.clone();
+        let f = change(Box::new(move |c| c.program_update_hours = hours[r.selected().min(2) as usize]));
+        interval.connect_selected_notify(move |_| f());
         let up = adw::PreferencesGroup::builder().title("Updates").build();
         up.add(&update);
+        up.add(&program);
+        up.add(&interval);
         let g = adw::PreferencesGroup::builder().title("Launch").build();
         g.add(&display);
         g.add(&gpu);
@@ -426,6 +533,75 @@ impl Ui {
         });
     }
 
+    /// Looks for a new version of this program and downloads it, without disturbing anything else.
+    fn look_for_program(self: &Rc<Self>) {
+        self.show_program();
+        let c = Config::load(&self.paths).unwrap_or_default();
+        if !update::due(&self.paths, &c) {
+            return;
+        }
+        let (u, p) = (self.clone(), self.paths.clone());
+        glib::spawn_future_local(async move {
+            // Being offline is normal, and "Check now" shows errors.
+            if let Ok(Err(e)) = gio::spawn_blocking(move || Updater::official().prepare(&p, &|_| {})).await {
+                eprintln!("No update of Canva for Linux: {}", redact::redact(&format!("{e:#}")));
+            }
+            u.show_program();
+        });
+    }
+
+    fn show_program(&self) {
+        let state = State::load(&self.paths);
+        let how = if self.program_kind.is_some() { "" } else { " · built from source" };
+        self.program.set_subtitle(&format!("{}{how}", update::VERSION));
+        if let Some(v) = &state.available {
+            self.banner.set_title(&format!("Canva for Linux {} is available", glib::markup_escape_text(v)));
+            self.banner.set_button_label(Some(if self.program_kind.is_some() { "Install" } else { "Open" }));
+        }
+        self.banner.set_revealed(state.available.is_some() && state.available != state.held);
+        if let Some(w) = &*self.program_back.borrow() {
+            w.set_sensitive(self.program_kind.is_some() && state.previous(update::VERSION).is_some());
+        }
+    }
+
+    fn open_releases(&self) {
+        gtk::UriLauncher::new(&format!("{}/releases", update::SITE)).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+    }
+
+    fn update_program(self: &Rc<Self>, automatic: bool) {
+        self.replace_program(automatic, move |p, c, say| {
+            let u = Updater::official();
+            if automatic {
+                u.automatic(p, c, say)
+            } else {
+                u.update(p, c, say)
+            }
+        });
+    }
+
+    /// Replaces this program and starts the new one in its place.
+    fn replace_program(
+        self: &Rc<Self>,
+        quiet: bool,
+        f: impl FnOnce(&Paths, &Config, &dyn Fn(&str)) -> Result<Option<String>> + Send + 'static,
+    ) {
+        let (tx, rx) = async_channel::bounded(1);
+        self.task(move |p, c, say| match f(p, c, say)? {
+            Some(v) => {
+                let _ = tx.send_blocking(());
+                Ok(format!("Canva for Linux {v} is installed"))
+            }
+            None => Ok(if quiet { String::new() } else { "This is the newest version".into() }),
+        });
+        let u = self.clone();
+        glib::spawn_future_local(async move {
+            if let (Ok(()), Some(app)) = (rx.recv().await, u.window.application()) {
+                REPLACED.store(true, Ordering::Relaxed);
+                app.quit();
+            }
+        });
+    }
+
     fn choose_image(self: &Rc<Self>) {
         self.choose_file("macOS disk image", "*.dmg", None, |u, f| {
             u.task(move |p, c, say| {
@@ -465,21 +641,22 @@ impl Ui {
     }
 
     fn refresh(self: &Rc<Self>) {
+        self.show_program();
         let (u, p) = (self.clone(), self.paths.clone());
         glib::spawn_future_local(async move {
             let c = Config::load(&p);
             let result = gio::spawn_blocking(move || {
                 let c = c.unwrap_or_default();
-                (diagnostics::report(&p, &c), launcher::is_running(&p), c.gpu, runtime::list(&p).0.len() > 1)
+                (diagnostics::report(&p, &c), launcher::is_running(&p), runtime::list(&p).0.len() > 1)
             })
             .await;
-            if let Ok((r, running, gpu, older)) = result {
-                u.show(&r, running, gpu, older);
+            if let Ok((r, running, older)) = result {
+                u.show(&r, running, older);
             }
         });
     }
 
-    fn show(&self, r: &Report, running: bool, gpu: Gpu, older_runtime: bool) {
+    fn show(&self, r: &Report, running: bool, older_runtime: bool) {
         self.installed.set(r.installed.is_some());
         let container = r.runtime.as_ref().is_some_and(|s| s.container.running);
         match &r.installed {
@@ -506,10 +683,12 @@ impl Ui {
             Some(s) => s.version(),
             None => r.checks.first().map(|c| c.detail.clone()).unwrap_or_default(),
         });
-        let drivers = if r.host.vulkan_drivers.is_empty() { "no Vulkan driver".into() } else { r.host.gpus.join(", ") };
-        let choice = if gpu == Gpu::Software { "Software" } else { "Automatic" };
-        self.rows[1].set_subtitle(&if drivers.is_empty() { choice.into() } else { format!("{choice} · {drivers}") });
-        self.rows[2].set_subtitle(&match &r.last_launch {
+        for (row, name) in [(1, "Graphics"), (2, "Web page sandbox")] {
+            if let Some(c) = r.checks.iter().find(|c| c.name == name) {
+                self.rows[row].set_subtitle(&capital(&c.detail));
+            }
+        }
+        self.rows[3].set_subtitle(&match &r.last_launch {
             None => "Never".into(),
             Some(l) => {
                 let end = match (&l.finding, l.running && running, l.exit_code) {
@@ -523,9 +702,9 @@ impl Ui {
             }
         });
         let links = r.checks.iter().find(|c| c.name == "Sign-in links");
-        self.rows[3].set_visible(links.is_some());
+        self.rows[4].set_visible(links.is_some());
         if let Some(l) = links {
-            self.rows[3].set_subtitle(if l.ok { "Return to Canva" } else { &l.detail });
+            self.rows[4].set_subtitle(if l.ok { "Return to Canva" } else { &l.detail });
         }
         let on = r.installed.is_some() && !container;
         self.installed_only.borrow().iter().for_each(|w| w.set_sensitive(on));

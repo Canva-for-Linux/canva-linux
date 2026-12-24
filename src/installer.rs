@@ -271,6 +271,7 @@ pub fn uninstall(paths: &Paths, config: &Config, user_data: bool) -> Result<Vec<
         paths.journal(),
         paths.last_launch(),
         paths.last_check(),
+        paths.graphics_failure(),
         paths.logs(),
         paths.downloads(),
     ] {

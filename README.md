@@ -6,15 +6,16 @@ it, installs it into a prefix of its own, keeps it up to date and starts it.
 
 **Unofficial.** Not made, endorsed or supported by Canva or Apple. It contains no Canva software.
 
-**Early.** Signing in, staying signed in after a restart and opening designs work. Canva draws without the graphics card,
-so large designs can be slow. See [what was tested](docs/COMPATIBILITY.md) and [what to know before you sign in](SECURITY.md).
+**Early.** Signing in, staying signed in after a restart and opening designs work. Canva draws with the graphics card where
+that works (tested with one NVIDIA card), and in software otherwise; `canva-linux diagnose` says which of the two it is.
+Web pages are confined by the Linux kernel. See [what was tested](docs/COMPATIBILITY.md) and [what to know before you sign in](SECURITY.md).
 
 ## Install
 
 **Ubuntu 26.04:** download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases) and install it:
 
 ```sh
-sudo apt install ./canva-linux_0.1.2_amd64.deb
+sudo apt install ./canva-linux_0.1.3_amd64.deb
 ```
 
 **Arch, CachyOS, Fedora, Debian:** see [Installation](docs/INSTALLATION.md).
@@ -28,9 +29,10 @@ Everything also works in a terminal: `canva-linux --help`.
 
 | | |
 |---|---|
-| `canva-linux install` / `update` | Download and install the current version |
+| `canva-linux install` / `update` | Download and install the current version of Canva |
 | `canva-linux run` | Start Canva |
-| `canva-linux rollback` | Go back to the version before |
+| `canva-linux rollback` | Go back to the version of Canva before |
+| `canva-linux program update` | Update this program itself; also `check`, `rollback`, `history` |
 | `canva-linux prefix backup` | Back up your data, with the signed-in session |
 | `canva-linux diagnose` | See what is missing |
 | `canva-linux uninstall` | Remove Canva; `--user-data` also removes the prefix |

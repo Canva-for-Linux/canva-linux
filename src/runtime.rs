@@ -96,6 +96,38 @@ fn valid_name(n: &str) -> bool {
         && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
+/// The variables that Darling, the graphics drivers and Canva have a use for.
+fn passed_on(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "PATH",
+        "TERM",
+        "TZ",
+        "TMPDIR",
+        "LANG",
+        "LANGUAGE",
+        "DISPLAY",
+        "XAUTHORITY",
+        "WAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "PULSE_SERVER",
+        "PULSE_COOKIE",
+        "PIPEWIRE_REMOTE",
+        "DRI_PRIME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "GTK_USE_PORTAL",
+    ];
+    const FAMILIES: &[&str] =
+        &["LC_", "XDG_", "DARLING_", "DSERVER_", "__GL", "__NV", "__EGL", "__VK", "VK_", "MESA_", "LIBGL_", "EGL_", "GBM_", "FONTCONFIG_"];
+    NAMES.contains(&name)
+        || FAMILIES.iter().any(|f| name.starts_with(f))
+        || ["http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"].contains(&name.to_ascii_lowercase().as_str())
+}
+
 impl Runtime {
     /// The configured launcher, else the managed one, else the one on PATH.
     pub fn find(paths: &Paths, config: &Config) -> Result<Self> {
@@ -116,12 +148,30 @@ impl Runtime {
     /// A launcher command bound to the dedicated prefix.
     pub fn command(&self) -> Command {
         let mut c = Command::new(&self.launcher);
+        // Every macOS process gets this environment, web pages included, so the tokens of other programs stay out.
+        c.env_clear().envs(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(passed_on)));
         c.env("DPREFIX", &self.prefix).stdin(Stdio::null());
         // A launcher that is not setuid root, such as one from an archive, uses a user namespace only when told to.
         if !self.setuid() && ["DARLING_ROOTLESS", "DARLING_NONROOT"].iter().all(|v| std::env::var_os(v).is_none()) {
             c.env("DARLING_ROOTLESS", "1");
         }
         c
+    }
+
+    /// Where an installed runtime keeps `name`, a file of the macOS side that belongs to Linux.
+    pub(crate) fn host_file(&self, name: &str) -> Option<PathBuf> {
+        let root = self.launcher.canonicalize().ok()?.parent()?.parent()?.to_owned();
+        Some(root.join("libexec/darling/usr/libexec/darling").join(name)).filter(|f| f.is_file())
+    }
+
+    /// A Linux library that the runtime brings along.
+    pub(crate) fn host_library(&self, name: &str) -> Option<PathBuf> {
+        let root = self.launcher.canonicalize().ok()?.parent()?.parent()?.to_owned();
+        Some(root.join("lib").join(name)).filter(|f| f.is_file())
+    }
+
+    pub(crate) fn server_program(&self) -> Option<PathBuf> {
+        Some(self.launcher.canonicalize().ok()?.with_file_name("darlingserver")).filter(|f| f.is_file())
     }
 
     fn setuid(&self) -> bool {
@@ -269,18 +319,21 @@ pub fn add(paths: &Paths, archive: &Path, name: &str) -> Result<()> {
 }
 
 fn unpack(archive: &Path, dir: &Path) -> Result<()> {
-    let mut f = File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
+    unpack_tar(decompress(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)?, dir)
+}
+
+/// Reads through gzip, zstd, xz or no compression.
+pub(crate) fn decompress(mut f: impl Read + Seek + 'static) -> Result<Box<dyn Read>> {
     let mut magic = [0u8; 6];
     let n = f.read(&mut magic)?;
     f.rewind()?;
     let f = BufReader::new(f);
-    let reader: Box<dyn Read> = match &magic[..n] {
+    Ok(match &magic[..n] {
         [0x1f, 0x8b, ..] => Box::new(flate2::read::MultiGzDecoder::new(f)),
         [0x28, 0xb5, 0x2f, 0xfd, ..] => Box::new(zstd::Decoder::new(f)?),
         [0xfd, b'7', b'z', b'X', b'Z', 0] => Box::new(xz2::read::XzDecoder::new_multi_decoder(f)),
         _ => Box::new(f),
-    };
-    unpack_tar(reader, dir)
+    })
 }
 
 /// Unpacks a tar stream; `tar` refuses entries outside `dir`. Ownership and setuid bits are not kept.
@@ -343,6 +396,16 @@ fn replace_link(link: &Path, target: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_of_other_programs_stay_out_of_canva() {
+        for name in ["HOME", "LC_TIME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DARLING_NONROOT", "HTTPS_PROXY", "VK_ICD_FILENAMES"] {
+            assert!(passed_on(name), "{name}");
+        }
+        for name in ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "GPG_AGENT_INFO", "CANVA_SANDBOX", "LD_PRELOAD", "DBUS_X"] {
+            assert!(!passed_on(name), "{name}");
+        }
+    }
 
     #[test]
     fn names() {

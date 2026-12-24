@@ -27,7 +27,8 @@ install -m644 "$work/licenses.gz" "$root/usr/share/doc/canva-linux/third-party-l
 
 tar --no-same-owner -xf "$runtime" -C "$work/r" --strip-components=1
 mv "$work/r" "$lib/runtime"
-patches/fix-runtime.py "$lib/runtime/libexec/darling/usr/lib/system/libsystem_kernel.dylib"
+# made by packaging/runtime/build.sh; Canva does not start with an earlier one
+[ -x "$lib/runtime/libexec/darling/usr/libexec/darling/mldr.real" ] || { echo "this Darling build cannot confine web pages" >&2; exit 1; }
 
 gcc -std=gnu17 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -s \
 	-o "$root/usr/bin/canva-linux" launcher/canva-launcher.c

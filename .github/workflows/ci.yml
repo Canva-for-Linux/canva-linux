@@ -23,7 +23,7 @@ jobs:
       - run: desktop-file-validate data/*.desktop
       - name: Shell scripts
         run: >
-          shellcheck packaging/*.sh packaging/ubuntu/build-deb.sh packaging/ubuntu/postinst packaging/ubuntu/postrm
+          shellcheck packaging/*.sh packaging/ubuntu/build-deb.sh packaging/runtime/build.sh tests/package-update.sh tests/sandbox/run.sh packaging/ubuntu/postinst packaging/ubuntu/postrm
           tests/fixtures/make.sh tests/fixtures/make-certificates.sh tests/fixtures/darling
       - name: The launcher, with the address and undefined behaviour sanitizers
         run: tests/launcher.py
@@ -98,30 +98,66 @@ jobs:
           su builder -c 'git config --global --add safe.directory "*" && cd packaging/arch && makepkg -s --noconfirm && namcap PKGBUILD *.pkg.tar.zst'
           pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
           canva-linux --version
+          tests/package-update.sh packaging/arch/*.pkg.tar.zst
           pacman -R --noconfirm canva-linux
           test ! -e /usr/bin/canva-linux
 
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # on the machine itself: the kernel has to do the work, and a container could take part of it away
+      - name: Try to get out of the sandbox, and to start without one
+        run: tests/sandbox/run.sh
+      - name: Static analysis of the wrapper
+        run: gcc -std=gnu17 -O2 -Wall -Wextra -Wconversion -Werror -fanalyzer -Wno-analyzer-fd-leak -o /dev/null launcher/canva-sandbox.c
+
+  runtime:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    env:
+      EARLIER: https://github.com/Canva-for-Linux/canva-linux/releases/download/v0.1.2/darling-canva-20261223-2-x86_64.tar.zst
+      EARLIER_SHA256: 61bbc01ee2eefeb4919de52c88813e69e3e267ec95579d79aac3de14fa761fd1
+    steps:
+      - run: >
+          apt-get update && apt-get install -y git ca-certificates curl clang cmake ninja-build lld-18 gcc flex bison python3
+          patchelf zstd pkgconf libcap-dev libelf-dev libssl-dev libxml2-dev llvm-18-dev libvulkan-dev
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSLo /tmp/earlier.tar.zst "$EARLIER"
+          echo "$EARLIER_SHA256  /tmp/earlier.tar.zst" | sha256sum -c
+          packaging/runtime/build.sh /tmp/earlier.tar.zst runtime.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: runtime.tar.zst
+
   ubuntu-package:
+    needs: runtime
     runs-on: ubuntu-latest
     container: ubuntu:26.04
-    env:
-      RUNTIME: https://github.com/Canva-for-Linux/canva-linux/releases/download/v0.1.1/darling-canva-20261223-1-x86_64.tar.zst
-      RUNTIME_SHA256: b6b5852a52a3801491ffab05587de394a41f1d926e6f7d15641f2602c173b861
     steps:
-      - run: apt-get update && apt-get install -y git cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd curl
+      - run: apt-get update && apt-get install -y git cargo gcc dpkg-dev pkgconf libgtk-4-dev libadwaita-1-dev python3 zstd
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: /tmp/runtime
       - name: Build it twice; both must be the same file
         run: |
-          curl -fsSLo /tmp/runtime.tar.zst "$RUNTIME"
-          echo "$RUNTIME_SHA256  /tmp/runtime.tar.zst" | sha256sum -c
-          packaging/ubuntu/build-deb.sh /tmp/runtime.tar.zst
+          packaging/ubuntu/build-deb.sh /tmp/runtime/runtime.tar.zst
           mv dist/*.deb /tmp/
-          CARGO_TARGET_DIR=target/second packaging/ubuntu/build-deb.sh /tmp/runtime.tar.zst
+          CARGO_TARGET_DIR=target/second packaging/ubuntu/build-deb.sh /tmp/runtime/runtime.tar.zst
           cmp /tmp/canva-linux_*.deb dist/*.deb
-      - name: Install and purge
+      - name: Install
         run: |
           apt-get install -y ./dist/*.deb
           canva-linux --version
+          /usr/lib/canva-linux/runtime/libexec/darling/usr/libexec/darling/mldr --canva-sandbox-check
+      - name: Update, fail, go back, with the real package manager
+        run: tests/package-update.sh dist/*.deb
+      - name: Purge
+        run: |
           apt-get purge -y canva-linux
           test ! -e /usr/bin/canva-linux && test ! -e /usr/lib/canva-linux
       - uses: actions/upload-artifact@v4
