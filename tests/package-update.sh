@@ -68,7 +68,7 @@ fallback=(--fallback "$old" --fallback-sha256 "$(sum "$old")" --fallback-version
 good=$(request 90.0.0) broken=$(request 91.0.0) back=$(request "$now")
 
 install_it "$old"
-# shellcheck disable=SC2086
+# shellcheck disable=SC2046,SC2086  # several arguments in one
 {
 	try "a package that was changed after the check" 1 "$now" "was changed after it was checked" \
 		--package "$work/$(name 90.0.0)" --sha256 "$(printf 'ab%.0s' $(seq 32))" --as-version 90.0.0
@@ -84,6 +84,6 @@ status=0
 chmod 755 "$work"
 # shellcheck disable=SC2086
 said=$(setpriv --reuid=65534 --clear-groups "$work/updater" install-package $good 2>&1) || status=$?
-[ "$status" != 0 ] && [ "$(installed)" = "$now" ] && echo "ok   not without root" || { echo "FAIL ran without root: $said"; bad=1; }
+if [ "$status" != 0 ] && [ "$(installed)" = "$now" ]; then echo "ok   not without root"; else echo "FAIL ran without root: $said"; bad=1; fi
 [ "$bad" = 0 ] && echo "all as it should be"
 exit "$bad"

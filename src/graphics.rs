@@ -136,9 +136,12 @@ pub fn switches(choice: &Choice) -> &'static str {
     }
 }
 
-/// Counts in Canva's messages how often the graphics process crashed.
+/// Reads in Canva's messages whether the graphics card works.
 #[derive(Debug, Default)]
 pub struct Watch {
+    /// Darling cannot hand pictures from one process to another, because a part of the card's driver is missing. Nothing
+    /// crashes then, but the window stays white, so Chromium does not notice it.
+    pub white: bool,
     crashes: u32,
     given_up: bool,
 }
@@ -146,11 +149,12 @@ pub struct Watch {
 impl Watch {
     pub fn line(&mut self, line: &str) {
         self.crashes += u32::from(line.contains("GPU process exited unexpectedly") || line.contains("GPU process launch failed"));
+        self.white |= line.contains("IOSurface: no DMA-BUF for a GPU API");
         self.given_up |= line.contains("GPU process isn't usable");
     }
 
     pub fn failed(&self) -> bool {
-        self.given_up || self.crashes >= CRASHES
+        self.white || self.given_up || self.crashes >= CRASHES
     }
 }
 
@@ -277,6 +281,9 @@ mod tests {
         assert!(w.failed());
         let mut w = Watch::default();
         w.line("FATAL: GPU process isn't usable. Goodbye.");
-        assert!(w.failed());
+        assert!(w.failed() && !w.white);
+        let mut w = Watch::default();
+        w.line("Canva Helper[405:3e8] IOSurface: no DMA-BUF for a GPU API: surface plane 0 of 1 is 1276x851, format 'BGRA'");
+        assert!(w.failed() && w.white);
     }
 }

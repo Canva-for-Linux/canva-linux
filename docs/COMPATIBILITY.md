@@ -5,6 +5,24 @@ What was run, with what result. Canva 1.130.1 (Electron 45.1.0), December 2026.
 PASS: run with the real application. AUTOMATED: run in the test suite, where stand-ins take the place of Darling, the browser
 or a server. NOT TESTED: nobody ran it, so nothing is claimed. The steps to run it are [below](#tests-that-need-an-account).
 
+## Version 0.1.3
+
+On the sign-in page of the real Canva, not signed in. **Host:** CachyOS, Linux 7.3.9, NVIDIA RTX 5060 with driver 620.85.02, KWin without a screen.
+**Ubuntu:** the `.deb` in a clean 26.04 container on the same computer, as an ordinary user, in sway without a screen.
+
+| | Result | |
+|---|---|---|
+| Confined renderers: page, text, web workers, WebAssembly, audio, network requests through Canva | PASS | Host and Ubuntu; the kernel reports 3 of 3 renderers confined |
+| Ways out of the sandbox | PASS | 19 from a macOS program inside Darling and 19 from a Linux program, all refused; free, all but one of them work |
+| Kernel without Landlock, with an old one, without seccomp; Darling build without the wrapper | PASS | Canva is not started, and the reason is given |
+| Graphics card | PASS | [Below](#graphics-card) |
+| Update from a package to a release on GitHub, with apt | PASS | A copy that called itself 0.1.1 updated itself to the published 0.1.2; polkit was a stand-in |
+| Root part of an update with apt and with pacman: changed package, wrong version, new version that does not start, downgrade, going back | PASS | `tests/package-update.sh` |
+| Interrupted and damaged downloads, wrong checksums and signatures, updates while Canva runs, settings and session kept | AUTOMATED | |
+| Password window of polkit; the update from the window of the program | NOT TESTED | The window was looked at, its buttons were not pressed |
+| AppArmor together with the sandbox | NOT TESTED | |
+| Signing in and editing designs with the sandbox and the graphics card | NOT TESTED | Needs an account |
+
 ## Version 0.1.2
 
 Run in a clean Ubuntu 26.04 in a container, with sway without a screen and a virtual mouse and keyboard, on an Intel Core
@@ -48,23 +66,43 @@ Run with 0.1.1 on CachyOS, Hyprland, NVIDIA RTX 5060. 0.1.2 has the same launche
 
 ## Graphics card
 
-**Canva draws with the processor.** This is the default (`gpu = software`), and nothing here claims acceleration.
+`canva-linux diagnose` says what Canva draws with. It looks at the running process, not at the settings.
 
 | | |
 |---|---|
-| NVIDIA RTX 5060 | FAIL. Canva's graphics process crashes, and Canva goes on without it |
-| AMD, Intel | NOT TESTED |
+| NVIDIA RTX 5060, driver 620.85.02 | PASS since 0.1.3 |
+| Other NVIDIA cards, AMD, Intel | NOT TESTED. Used when their Vulkan driver is installed; Canva goes on in software if it fails |
+| No card, or no Vulkan driver for it | PASS, in software |
 
-Chromium's newer renderer needs Metal shaders that Darling's compiler cannot translate. The older one crashed,
-and the reason was not found. In addition, compositors refuse the GPU buffers that Darling makes. This has to be solved in Darling. Installing LLVM 18, which Darling's Metal asks for, did
-not help. To try it on your card: `canva-linux config --gpu auto`, `canva-linux stop`, start, and look at `chrome://gpu` or the log.
+What Chromium reported on the RTX 5060: compositing, rasterization and WebGL "enabled", Skia Graphite on Metal, "ANGLE Metal Renderer: NVIDIA GeForce RTX 5060".
+
+| Same page | Graphics card | Software |
+|---|---|---|
+| 36 WebGL drawings, compared with the expected colours | 36 right | no WebGL |
+| Page with blend modes, filters, blur, SVG and a 4096 × 4096 canvas | the same picture, on average 0.5 of 255 apart | |
+| Scrolling a page 40,880 pixels long | 58.5 to 59.8 pictures a second; the slowest took 64 to 170 ms | 59.9 pictures a second |
+| Memory of the graphics process | about 930 MB | about 380 MB |
+
+So for ordinary pages the card is not faster here. It brings WebGL, and takes the drawing off the processor.
+
+**Why it crashed before.** There were five causes, one behind the other:
+
+1. Darling's Metal needs LLVM 18 of the host, and says that there is no graphics card without it. It is in our Darling build now.
+2. Chromium's ANGLE refuses Metal on NVIDIA cards (`disableMetalOnNvidia`), because of the drivers in the last Macs with one. Canva is started with that one rule off.
+3. Darling's Metal compiler refused two forms in which Chromium writes shaders: structures of pointers that are passed by value, and pointers to `array<T, N>`.
+   The graphics process then ended itself, three times. Fixed in `patches/mslc-chromium-shaders.patch`; upstream's 6,991 tests pass with it.
+4. In precompiled shaders, the branches of a `switch` were never run, so copies and antialiased drawings stayed empty. Upstream has fixed this; our patch makes it work with LLVM 18.
+5. Metal's default stencil value was not set (`patches/indium-chromium.patch`).
+
+**When it fails.** A graphics process that crashes three times, a card without driver, and a driver without its OpenGL part (the window would stay white) were
+each made to happen. Canva ran on in software each time, and the next start went there directly.
 
 ## What is missing in Darling
 
 | | Effect |
 |---|---|
-| Seatbelt profiles are accepted, not enforced | Chromium's sandbox does not protect; see [SECURITY](../SECURITY.md) |
-| Metal compiler, sharing of GPU buffers | No acceleration |
+| Seatbelt profiles are accepted, not enforced | None for web pages, which this program confines; see [SECURITY](../SECURITY.md) |
+| GPU buffers that compositors accept | Each finished picture is copied once more |
 | `kern.memorystatus_vm_pressure_level` always says normal | Canva does not free memory when the computer runs short |
 | `AXPrefersNonBlinkingTextInsertionIndicator` always says no | None |
 | Some passkey classes | Passkeys inside Canva's window; signing in happens in the browser and is not affected |

@@ -53,7 +53,7 @@ Chromium ──► Skia Graphite, ANGLE ──► Metal of Darling ──► msl
 
 `graphics` starts Canva with the graphics card if the Darling build can use one and there is one. Chromium replaces a graphics process that
 crashes, and draws in software after the third crash. The manager then notes the card, driver, Darling and Canva versions, and starts in software
-until one of them changes. What `diagnose` reports as the graphics in use comes from the kernel: the device files that the process has open and the
+until one of them changes. A window that would stay white, because part of the card's driver is missing, is noticed by a message of Darling; Canva is then restarted at once. What `diagnose` reports as the graphics in use comes from the kernel: the device files that the process has open and the
 driver that it has loaded.
 
 ## Decisions

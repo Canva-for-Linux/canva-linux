@@ -12,16 +12,17 @@ bad=0
 fail() { echo "FAIL $*"; bad=1; }
 
 # <confined> <free> <number of lines at the top that must work>
+# shellcheck disable=SC2317  # reached through the pipe
 compare() {
 	paste -d'|' "$1" "$2" | {
 		n=0 status=0
 		while IFS='|' read -r confined free; do
 			n=$((n + 1)) what=${confined%: *}
-			[ "$what" = done ] && continue
+			[ "$what" = "done" ] && continue
 			if [ "$what" != "${free%: *}" ]; then
 				echo "FAIL the runs differ: $confined | $free"; status=1; break
 			elif [ "$n" -le "$3" ]; then
-				[ "$confined $free" = "$what: yes $what: yes" ] && echo "ok   works: $what" || { echo "FAIL does not work: $what"; status=1; }
+				if [ "$confined $free" = "$what: yes $what: yes" ]; then echo "ok   works: $what"; else echo "FAIL does not work: $what"; status=1; fi
 			elif [ "${confined##*: }" != no ]; then
 				echo "FAIL not stopped: $what"; status=1
 			elif [ "${free##*: }" != yes ]; then
@@ -69,10 +70,10 @@ for missing in landlock old-landlock seccomp; do
 done
 status=0
 (unset __mldr_sockpath; exec -a "$renderer" "$bin/mldr" --type=renderer) >"$work/out" 2>/dev/null || status=$?
-[ "$status" = 71 ] && [ ! -s "$work/out" ] && echo "ok   without a prefix the page is not started" || fail "without a prefix: status $status"
+if [ "$status" = 71 ] && [ ! -s "$work/out" ]; then echo "ok   without a prefix the page is not started"; else fail "without a prefix: status $status"; fi
 # the one way around it, which the user has to choose
 CANVA_SANDBOX=off bash -c 'exec -a "$0" "$1" --type=renderer' "$renderer" "$bin/mldr" >"$work/out"
-grep -q '^reads /etc/passwd: yes' "$work/out" && echo "ok   the user's own choice to turn it off is followed" || fail "CANVA_SANDBOX=off"
+if grep -q '^reads /etc/passwd: yes' "$work/out"; then echo "ok   the user's own choice to turn it off is followed"; else fail "CANVA_SANDBOX=off"; fi
 
 if [ -n "${1:-}" ]; then
 	echo "== inside Darling"

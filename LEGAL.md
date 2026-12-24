@@ -41,6 +41,9 @@ A check in CI refuses disk images, application bundles and icons of either kind 
 | 7-Zip, xdg-utils | LGPL and others; MIT | Separate programs from the distribution |
 | Darling | GPL-3.0 | [Source of the fork](https://github.com/Canva-for-Linux/darling-canva), branch `canva` |
 | Parts of Darling that come from Apple's open source releases | APSL-2.0 and others | Notices are in the source files and submodules |
+| Shader compiler (mslc) and Metal layer (indium) in the runtime, with our patches | MIT; ISC | `share/doc/canva-linux-runtime` in the runtime |
+| LLVM 18 in the runtime | Apache-2.0 with LLVM exceptions | Unchanged binary of Ubuntu 24.04, except for its search path; notices as above |
+| libedit, libbsd, libmd, libffi in the runtime | BSD, ISC, MIT | The same |
 | Interface sounds, symbols, substitute for Helvetica Neue in the runtime | Each with its license next to it | `usr/share/licenses` and `AppKit.framework` in the runtime |
 
 ### GPL obligations of a release
@@ -48,8 +51,8 @@ A check in CI refuses disk images, application bundles and icons of either kind 
 Whoever passes on a package has to offer the matching source.
 
 - The manager: the tag of the release in this repository.
-- The runtime `darling-canva-20261223`: commit `be6d4b19a` of the fork with its submodules and the changes in `fork/patches`.
-  One library was corrected after the build; the change is in [patches](patches), as source and as the script that makes it.
+- The runtime `darling-canva-20261224-1`: commit `be6d4b19a` of the fork with its submodules and the changes in `fork/patches`,
+  and what `packaging/runtime/build.sh` replaces in it: its commits are named there, and its changes are in [patches](patches).
 - Keep these repositories, tags and submodule commits available for as long as the packages are offered.
 
 ## Open questions

@@ -651,7 +651,8 @@ impl Updater {
     fn runtime_of(&self, paths: &Paths, config: &Config, release: &Release, progress: Progress) -> Result<Option<String>> {
         let old = match Runtime::find(paths, config).map(|r| r.source) {
             Ok(Source::Managed(n)) if n != "system" => Some(n),
-            Err(_) => None,
+            // The Debian package has one in it, which the launcher links to.
+            Err(_) if self.kind != Some(Kind::Deb) => None,
             _ => return Ok(None),
         };
         let Some(asset) = release.runtime() else { return Ok(None) };

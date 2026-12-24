@@ -13,8 +13,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const GUEST_EXECUTABLE: &str = "/Applications/Canva.app/Contents/MacOS/Canva";
 const GUEST_HOST_ROOT: &str = "/Volumes/SystemRoot";
@@ -136,11 +137,22 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
 
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let ended = Arc::new(AtomicBool::new(false));
+    let stopper = (choice == graphics::Choice::Gpu).then(|| {
+        let (l, r, e) = (log.clone(), runtime.clone(), ended.clone());
+        std::thread::spawn(move || stop_if_white(&l, &r, &e))
+    });
     let l = log.clone();
     let reader = std::thread::spawn(move || copy(err, &l));
     copy(out, &log);
     let _ = reader.join();
     let exit = child.wait()?;
+    ended.store(true, Ordering::Relaxed);
+    if stopper.is_some_and(|s| s.join().unwrap_or(false)) {
+        graphics::record(paths, &runtime)?;
+        // Now in software, because of the record.
+        return launch(paths, config, extra);
+    }
     state.running = false;
     state.exit_code = exit.code();
     state.seconds = Some(begin.elapsed().as_secs());
@@ -155,6 +167,19 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     }
     write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
     Ok(state)
+}
+
+/// Ends a Canva whose window can only be white. That shows in the first seconds, before there is any work to lose; later
+/// it is left alone.
+fn stop_if_white(log: &Mutex<Log>, runtime: &Runtime, ended: &AtomicBool) -> bool {
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(20) && !ended.load(Ordering::Relaxed) {
+        if log.lock().unwrap().graphics.white {
+            return runtime.shutdown().is_ok();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 /// `darling shell` reports a program that a signal ended as 128 plus the signal's number.

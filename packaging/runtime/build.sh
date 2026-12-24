@@ -119,7 +119,7 @@ gcc -std=gnu17 -O2 -static -Wall -Wextra -s -o "$loader" "$root/launcher/canva-s
 # ---- LLVM. It alone is in the directory that the graphics process searches; what it needs stays out of the way of
 # the libraries of the host.
 libs=/usr/lib/x86_64-linux-gnu
-cp -L "$(ls $libs/libLLVM.so.18.1 /usr/lib/llvm-18/lib/libLLVM.so.18.1 2>/dev/null | head -1)" "$out/lib/libLLVM.so.18.1"
+cp -L "$libs/libLLVM.so.18.1" "$out/lib/libLLVM.so.18.1"
 patchelf --set-rpath "\$ORIGIN/compat" "$out/lib/libLLVM.so.18.1"
 for l in libedit.so.2 libbsd.so.0 libmd.so.0 libffi.so.8; do
 	cp -L $libs/$l "$out/lib/compat/$l"
