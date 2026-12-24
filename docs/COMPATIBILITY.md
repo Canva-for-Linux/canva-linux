@@ -80,8 +80,8 @@ What Chromium reported on the RTX 5060: compositing, rasterization and WebGL "en
 |---|---|---|
 | 36 WebGL drawings, compared with the expected colours | 36 right | no WebGL |
 | Page with blend modes, filters, blur, SVG and a 4096 × 4096 canvas | the same picture, on average 0.5 of 255 apart | |
-| Scrolling a page 40,880 pixels long | 58.5 to 59.8 pictures a second; the slowest took 64 to 170 ms | 59.9 pictures a second |
-| Memory of the graphics process | about 930 MB | about 380 MB |
+| Scrolling a page 40,880 pixels long | about 58.5 pictures a second; the slowest took 160 to 200 ms | 59.9 pictures a second |
+| Memory of the graphics process | 910 to 1,030 MB | about 380 MB |
 
 So for ordinary pages the card is not faster here. It brings WebGL, and takes the drawing off the processor.
 
