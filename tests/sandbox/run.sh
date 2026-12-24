@@ -55,7 +55,13 @@ compare "$work/confined" "$work/free" 5
 (exec -a "mldr!$app/Canva Helper.app/Contents/MacOS/Canva Helper" "$bin/mldr" --type=renderer) >"$work/out"
 grep -q '^reads /etc/passwd: no' "$work/out" ||
 	fail "a renderer without the usual name is free"
-capabilities=$(exec -a "mldr!$app/x" unshare -Ur "$bin/mldr" --canva-sandbox-check) || fail "as root of a namespace: $capabilities"
+# with capabilities to lose: as root of a namespace, or as the real one where the system forbids namespaces (Ubuntu)
+as_root=(unshare -Ur)
+if ! unshare -Ur true 2>/dev/null; then
+	as_root=(sudo -n env "__mldr_sockpath=$__mldr_sockpath")
+	chmod 755 "$work"
+fi
+if said=$("${as_root[@]}" "$bin/mldr" --canva-sandbox-check 2>&1); then echo "ok   as root, with ${as_root[0]}"; else fail "as root, with ${as_root[0]}: $said"; fi
 
 echo "== systems that cannot confine"
 for missing in landlock old-landlock seccomp; do
@@ -94,7 +100,7 @@ if [ -n "${1:-}" ]; then
 	compare "$work/confined" "$work/free" 3
 	[ "$bad" = 0 ] || tail -5 "$work/err"
 	dar shutdown >/dev/null 2>&1 || true
-	for _ in $(seq 25); do dar status --json | grep -q '"running":true' || break; sleep .2; done
+	for _ in $(seq 25); do [[ $(dar status --json) == *'"running":true'* ]] || break; sleep .2; done
 	dar prefix delete --force "$prefix" >/dev/null
 	rmdir "$(dirname "$prefix")" 2>/dev/null || true
 fi
