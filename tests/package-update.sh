@@ -13,7 +13,7 @@ bad=0
 case $package in
 *.deb)
 	now=$(dpkg-deb -f "$package" Version)
-	install_it() { apt-get install -y --allow-downgrades "$1" >/dev/null 2>&1; }
+	install_it() { apt-get install -y --allow-downgrades "$1" >/dev/null; }
 	installed() { dpkg-query -W -f='${Version}' canva-linux; }
 	name() { echo "canva-linux_$1_amd64.deb"; }
 	unpack() { dpkg-deb -R "$package" "$1"; }
@@ -24,7 +24,7 @@ case $package in
 	;;
 *)
 	now=$(pacman -Qp "$package" | cut -d' ' -f2 | cut -d- -f1)
-	install_it() { pacman -U --noconfirm "$1" >/dev/null 2>&1; }
+	install_it() { pacman -U --noconfirm "$1" >/dev/null; }
 	installed() { pacman -Q canva-linux | cut -d' ' -f2 | cut -d- -f1; }
 	name() { echo "canva-linux-$1-1-x86_64.pkg.tar.zst"; }
 	unpack() { mkdir "$1" && bsdtar -xf "$package" -C "$1"; }

@@ -80,6 +80,22 @@ fn is_card(path: &str) -> bool {
     numbered("/dev/nvidia") || numbered("/dev/dri/renderD")
 }
 
+/// Whether one of the cards has its Vulkan driver installed. `gpus` ends in "(driver NAME)", the kernel's side of it.
+/// Without this check Canva would draw through Vulkan drivers that calculate everything with the processor.
+fn has_driver(gpus: &[String], manifests: &[String]) -> bool {
+    gpus.iter().filter_map(|g| g.rsplit_once("(driver ")?.1.strip_suffix(')')).any(|kernel| {
+        let names: &[&str] = match kernel {
+            "nvidia" => &["nvidia"],
+            "amdgpu" | "radeon" => &["radeon", "amd"],
+            "i915" | "xe" => &["intel"],
+            "nouveau" => &["nouveau"],
+            // simpledrm, vmwgfx and the like
+            _ => return false,
+        };
+        manifests.iter().any(|m| names.iter().any(|n| m.starts_with(n)))
+    })
+}
+
 pub fn choose(paths: &Paths, runtime: &Runtime, config: &Config) -> Choice {
     let software = |why: String| Choice::Software(why);
     if config.gpu == Gpu::Software {
@@ -90,6 +106,10 @@ pub fn choose(paths: &Paths, runtime: &Runtime, config: &Config) -> Choice {
     }
     if !has_device() {
         return software("there is no graphics card that this user may use".into());
+    }
+    let host = Host::detect();
+    if !has_driver(&host.gpus, &host.vulkan_drivers) {
+        return software("the graphics card has no Vulkan driver here".into());
     }
     let failure = fs::read(paths.graphics_failure()).ok().and_then(|f| serde_json::from_slice::<Failure>(&f).ok());
     if failure.is_some_and(|f| f.setup == Setup::now(paths, runtime)) {
@@ -230,6 +250,18 @@ mod tests {
         assert_eq!(card_in_use(false, "7f 0 /usr/lib/libvulkan_radeon.so", &render), Some("/dev/dri/renderD129"));
         assert_eq!(card_in_use(false, "7f 0 /usr/lib/libvulkan_lvp.so", &render), None, "lavapipe is software");
         assert!(is_card("/dev/nvidia0") && !is_card("/dev/nvidiactl") && !is_card("/dev/nvidia-modeset") && !is_card("/dev/dri/card1"));
+    }
+
+    #[test]
+    fn a_card_needs_its_own_vulkan_driver() {
+        let list = |l: &[&str]| l.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let nvidia = list(&["NVIDIA 10DE:2D05 (driver nvidia)"]);
+        assert!(has_driver(&nvidia, &list(&["lvp_icd", "nvidia_icd"])));
+        assert!(!has_driver(&nvidia, &list(&["intel_icd.x86_64", "lvp_icd", "radeon_icd", "nouveau_icd"])));
+        assert!(has_driver(&list(&["AMD 1002:744C (driver amdgpu)"]), &list(&["radeon_icd.x86_64"])));
+        assert!(has_driver(&list(&["Intel 8086:46A6 (driver i915)", "NVIDIA 10DE:2D05 (driver nvidia)"]), &list(&["intel_icd"])));
+        assert!(!has_driver(&list(&["GPU 1AF4:1050 (driver virtio-pci)"]), &list(&["virtio_icd", "lvp_icd"])));
+        assert!(!has_driver(&[], &list(&["lvp_icd"])));
     }
 
     #[test]
