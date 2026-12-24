@@ -545,6 +545,46 @@ fn a_build_that_cannot_use_the_graphics_card_gets_software_and_the_log_says_so()
     assert!(e.ok(&["diagnose"]).contains("Graphics: the next start draws in software"));
 }
 
+#[test]
+fn stopping_canva_is_no_failure_and_a_later_crash_still_is() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    fs::write(e.path("fake/stay"), "").unwrap();
+    fs::write(e.path("fake/output"), "GPU process exited unexpectedly: exit_code=133\n").unwrap();
+    let canva = e.command(&["run"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    for _ in 0..200 {
+        if e.path("fake/running").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    e.ok(&["stop"]);
+    let ended = canva.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{}", out(&ended));
+    let last = || fs::read_to_string(e.path("home/.local/state/canva-linux/last-launch.json")).unwrap();
+    assert!(last().contains("\"stopped\": true") && last().contains("\"finding\": null"), "{}", last());
+    // Stopping when nothing runs leaves nothing behind that would excuse the next failure.
+    e.ok(&["stop"]);
+    fs::remove_file(e.path("fake/stay")).unwrap();
+    fs::remove_file(e.path("fake/output")).unwrap();
+    fs::write(e.path("fake/exit"), "134").unwrap();
+    e.fails(&["run"], "ended by a crash (abort)");
+    assert!(last().contains("\"stopped\": false"), "{}", last());
+}
+
+#[test]
+fn the_menu_library_is_loaded_when_the_darling_build_has_it() {
+    let e = Env::new();
+    e.install("v1.dmg");
+    e.ok(&["run"]);
+    assert_eq!(e.guest_args()[0], "/Applications/Canva.app/Contents/MacOS/Canva");
+    let library = e.path("libexec/darling/usr/lib/darling/libcanva-menus.dylib");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::write(library, "").unwrap();
+    e.ok(&["run"]);
+    assert_eq!(e.guest_args()[..2], ["/usr/bin/env", "DYLD_INSERT_LIBRARIES=/usr/lib/darling/libcanva-menus.dylib"]);
+}
+
 mod program_updates {
     use super::*;
     use canva_linux::config::{Config, ProgramUpdates};

@@ -18,5 +18,7 @@ shell)
 	for a; do printf '%s\n' "$a"; done >"$FAKE_DIR/args"
 	env >"$FAKE_DIR/env"
 	if [ -e "$FAKE_DIR/output" ]; then cat "$FAKE_DIR/output"; cat "$FAKE_DIR/output" >&2; fi
+	# stays until it is stopped, and ends as a killed program does
+	if [ -e "$FAKE_DIR/stay" ]; then : >"$FAKE_DIR/running"; while [ -e "$FAKE_DIR/running" ]; do sleep .05; done; exit 1; fi
 	exit "$(cat "$FAKE_DIR/exit" 2>/dev/null || echo 0)" ;;
 esac

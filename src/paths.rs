@@ -57,6 +57,10 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.state.join("logs")
     }
+    /// Exists from the moment the user stops Canva until it has ended.
+    pub fn stop_wanted(&self) -> PathBuf {
+        self.state.join("stop-wanted")
+    }
     pub fn last_launch(&self) -> PathBuf {
         self.state.join("last-launch.json")
     }

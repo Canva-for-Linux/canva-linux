@@ -154,6 +154,7 @@ jobs:
           apt-get install -y ./dist/*.deb
           canva-linux --version
           /usr/lib/canva-linux/runtime/libexec/darling/usr/libexec/darling/mldr --canva-sandbox-check
+          test -s /usr/lib/canva-linux/runtime/libexec/darling/usr/lib/darling/libcanva-menus.dylib
       - name: Update, fail, go back, with the real package manager
         run: tests/package-update.sh dist/*.deb
       - name: Purge

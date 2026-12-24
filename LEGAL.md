@@ -51,7 +51,7 @@ A check in CI refuses disk images, application bundles and icons of either kind 
 Whoever passes on a package has to offer the matching source.
 
 - The manager: the tag of the release in this repository.
-- The runtime `darling-canva-20261224-1`: commit `be6d4b19a` of the fork with its submodules and the changes in `fork/patches`,
+- The runtime `darling-canva-20261224-2`: commit `be6d4b19a` of the fork with its submodules and the changes in `fork/patches`,
   and what `packaging/runtime/build.sh` replaces in it: its commits are named there, and its changes are in [patches](patches).
 - Keep these repositories, tags and submodule commits available for as long as the packages are offered.
 

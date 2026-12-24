@@ -158,6 +158,12 @@ impl Runtime {
         c
     }
 
+    /// A file of the macOS side of an installed runtime, by its path there.
+    pub(crate) fn guest_file(&self, path: &str) -> Option<PathBuf> {
+        let root = self.launcher.canonicalize().ok()?.parent()?.parent()?.to_owned();
+        Some(root.join("libexec/darling").join(path.trim_start_matches('/'))).filter(|f| f.is_file())
+    }
+
     /// Where an installed runtime keeps `name`, a file of the macOS side that belongs to Linux.
     pub(crate) fn host_file(&self, name: &str) -> Option<PathBuf> {
         let root = self.launcher.canonicalize().ok()?.parent()?.parent()?.to_owned();

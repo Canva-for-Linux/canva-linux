@@ -9,7 +9,7 @@ downloads it from Canva's server when you press **Install Canva**.
 Download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases), then:
 
 ```sh
-sudo apt install ./canva-linux_0.1.3_amd64.deb
+sudo apt install ./canva-linux_0.1.4_amd64.deb
 ```
 
 The Darling runtime is in it. If an earlier version is installed, the same command updates it. Your session is kept.

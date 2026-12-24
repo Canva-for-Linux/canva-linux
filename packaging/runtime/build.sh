@@ -111,6 +111,12 @@ ln -sfn /usr/include/vk_video "$work/host/vk_video"
 ninja -C "$work/libs" -j"$jobs" >"$work/libs.log" || { grep -m20 -E 'error|undefined' "$work/libs.log"; exit 1; }
 install -m755 "$work"/libs/lib{mslc,iridium,indium}.dylib "$guest/usr/lib/darling/"
 
+# ---- the menus of Canva's window
+clang -target x86_64-apple-macos11 -O2 -Wall -Wextra -ffreestanding -c -o "$work/libs/menus.o" "$root/launcher/menus.c"
+ld64.lld-18 -dylib -arch x86_64 -platform_version macos 11.0 11.0 -syslibroot "$guest" \
+	-install_name /usr/lib/darling/libcanva-menus.dylib -o "$guest/usr/lib/darling/libcanva-menus.dylib" \
+	"$work/libs/menus.o" -lSystem -lobjc -F/System/Library/Frameworks -framework AppKit
+
 # ---- the wrapper around the loader
 loader=$guest/usr/libexec/darling/mldr
 [ -e "$loader.real" ] || mv "$loader" "$loader.real"

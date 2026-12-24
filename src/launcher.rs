@@ -1,7 +1,7 @@
 //! Starts the application and hands links and files to it.
 use crate::config::Config;
 use crate::diagnostics::{classify, Finding};
-use crate::paths::{private_dir, write_atomic, Paths};
+use crate::paths::{private_dir, remove_if_exists, write_atomic, Paths};
 use crate::redact::redact;
 use crate::runtime::Runtime;
 use crate::{deeplink, graphics, installer, prefix, sandbox, CANVA_BUNDLE_ID, CANVA_SCHEME};
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 const GUEST_EXECUTABLE: &str = "/Applications/Canva.app/Contents/MacOS/Canva";
 const GUEST_HOST_ROOT: &str = "/Volumes/SystemRoot";
+/// launcher/menus.c, in the runtime
+const MENUS: &str = "/usr/lib/darling/libcanva-menus.dylib";
 const MAX_LOG: u64 = 8 << 20;
 const MAX_LINE: u64 = 64 << 10;
 const KEEP_LOGS: usize = 10;
@@ -30,10 +32,22 @@ pub struct Launch {
     /// None while it runs, or when it was killed by a signal.
     pub exit_code: Option<i32>,
     pub running: bool,
+    /// The user ended it with `stop` or the button. The exit code is that of a program that was killed.
+    #[serde(default)]
+    pub stopped: bool,
     pub runtime: String,
     pub log: PathBuf,
     /// The first known reason for a failure found in the log.
     pub finding: Option<Finding>,
+}
+
+/// Ends Canva and Darling because the user wants it.
+pub fn stop(paths: &Paths, config: &Config) -> Result<()> {
+    let runtime = Runtime::find(paths, config)?;
+    if last(paths).is_some_and(|l| l.running) {
+        write_atomic(&paths.stop_wanted(), b"")?;
+    }
+    runtime.shutdown()
 }
 
 pub fn last(paths: &Paths) -> Option<Launch> {
@@ -110,6 +124,7 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     let runtime = Runtime::find(paths, config)?;
     sandbox::require(&runtime, config)?;
     let status = runtime.status()?;
+    remove_if_exists(&paths.stop_wanted())?;
     private_dir(&paths.logs())?;
     prune_logs(paths);
     let started_at = prefix::now();
@@ -126,14 +141,29 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
     runtime.apply_display(&mut c, config.display);
     sandbox::apply(&mut c, config);
     c.arg("shell");
+    let mut env = Vec::new();
     if config.collect_missing_symbols {
-        c.args(["/usr/bin/env", "DARLING_DYLD_COLLECT_MISSING=/private/tmp/canva-missing-symbols.tsv"]);
+        env.push("DARLING_DYLD_COLLECT_MISSING=/private/tmp/canva-missing-symbols.tsv".to_owned());
+    }
+    if runtime.guest_file(MENUS).is_some() {
+        env.push(format!("DYLD_INSERT_LIBRARIES={MENUS}"));
+    }
+    if !env.is_empty() {
+        c.arg("/usr/bin/env").args(env);
     }
     c.arg(GUEST_EXECUTABLE).args(config.app_args(&choice)).args(extra);
     let begin = Instant::now();
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("starting Darling")?;
-    let mut state =
-        Launch { started_at, seconds: None, exit_code: None, running: true, runtime: status.version(), log: log_path, finding: None };
+    let mut state = Launch {
+        started_at,
+        seconds: None,
+        exit_code: None,
+        running: true,
+        stopped: false,
+        runtime: status.version(),
+        log: log_path,
+        finding: None,
+    };
     write_atomic(&paths.last_launch(), &serde_json::to_vec_pretty(&state)?)?;
 
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
@@ -154,10 +184,13 @@ pub fn launch(paths: &Paths, config: &Config, extra: &[String]) -> Result<Launch
         return launch(paths, config, extra);
     }
     state.running = false;
+    state.stopped = paths.stop_wanted().exists();
+    remove_if_exists(&paths.stop_wanted())?;
     state.exit_code = exit.code();
     state.seconds = Some(begin.elapsed().as_secs());
     let mut log = log.lock().unwrap();
-    state.finding = log.finding.take().or_else(|| crash(exit.code()));
+    // What the processes write while they are killed is no reason for anything.
+    state.finding = log.finding.take().or_else(|| crash(exit.code())).filter(|_| !state.stopped);
     if choice == graphics::Choice::Gpu && log.graphics.failed() {
         graphics::record(paths, &runtime)?;
         state.finding = Some(Finding {

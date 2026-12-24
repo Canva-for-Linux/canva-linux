@@ -148,7 +148,7 @@ impl Ui {
         ui.stop.connect_clicked(move |_| {
             u.ask("Stop Darling?", "Canva closes at once. Changes it has not saved are lost.", "Stop", |u| {
                 u.task(|p, c, _| {
-                    Runtime::find(p, c)?.shutdown()?;
+                    launcher::stop(p, c)?;
                     Ok(String::new())
                 })
             });
@@ -693,6 +693,7 @@ impl Ui {
             Some(l) => {
                 let end = match (&l.finding, l.running && running, l.exit_code) {
                     (_, true, _) => "running".into(),
+                    _ if l.stopped => format!("stopped after {} s", l.seconds.unwrap_or(0)),
                     (Some(f), _, code) if code != Some(0) => format!("{}: {}", f.kind, f.detail),
                     (_, _, Some(0)) => format!("{} {} s", "ran for", l.seconds.unwrap_or(0)),
                     (_, _, Some(n)) => format!("{} {n}", "ended with error"),

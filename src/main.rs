@@ -242,12 +242,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 return Ok(match l.exit_code {
                     Some(0) => ExitCode::SUCCESS,
+                    _ if l.stopped => ExitCode::SUCCESS,
                     _ => ExitCode::FAILURE,
                 });
             }
             launcher::open(&paths, &c, &targets)?;
         }
-        Cmd::Stop => runtime::Runtime::find(&paths, &config()?)?.shutdown()?,
+        Cmd::Stop => launcher::stop(&paths, &config()?)?,
         Cmd::Repair => println!("{} files are intact", installer::repair(&paths)?),
         Cmd::Rollback => println!("Canva {} is installed again", installer::rollback(&paths, &config()?)?.version),
         Cmd::Uninstall { user_data } => {

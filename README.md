@@ -15,7 +15,7 @@ Web pages are confined by the Linux kernel. See [what was tested](docs/COMPATIBI
 **Ubuntu 26.04:** download the `.deb` from [Releases](https://github.com/Canva-for-Linux/canva-linux/releases) and install it:
 
 ```sh
-sudo apt install ./canva-linux_0.1.3_amd64.deb
+sudo apt install ./canva-linux_0.1.4_amd64.deb
 ```
 
 **Arch, CachyOS, Fedora, Debian:** see [Installation](docs/INSTALLATION.md).

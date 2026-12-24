@@ -5,6 +5,15 @@ What was run, with what result. Canva 1.130.1 (Electron 45.1.0), December 2026.
 PASS: run with the real application. AUTOMATED: run in the test suite, where stand-ins take the place of Darling, the browser
 or a server. NOT TESTED: nobody ran it, so nothing is claimed. The steps to run it are [below](#tests-that-need-an-account).
 
+## Version 0.1.4
+
+| | Result | |
+|---|---|---|
+| Menu while Canva loads, afterwards, and after closing and opening the window; nothing on the desktop without a window | PASS | KWin on Wayland |
+| Opening a menu with the pointer | NOT TESTED | |
+| Stopping Canva from the program | PASS | |
+| Raye Linux with Intel graphics (8086:9A49) | REPORTED | The program said that Canva draws with the card and that all web pages are confined. The menu faults were found there; the fix was tested on the computer below |
+
 ## Version 0.1.3
 
 On the sign-in page of the real Canva, not signed in. **Host:** CachyOS, Linux 7.3.9, NVIDIA RTX 5060 with driver 620.85.02, KWin without a screen.
@@ -71,7 +80,8 @@ Run with 0.1.1 on CachyOS, Hyprland, NVIDIA RTX 5060. 0.1.2 has the same launche
 | | |
 |---|---|
 | NVIDIA RTX 5060, driver 620.85.02 | PASS since 0.1.3 |
-| Other NVIDIA cards, AMD, Intel | NOT TESTED. Used when their Vulkan driver is installed; Canva goes on in software if it fails |
+| Intel 8086:9A49 (driver i915) | REPORTED: draws the sign-in page |
+| Other cards of NVIDIA, AMD and Intel | NOT TESTED. Used when their Vulkan driver is installed; Canva goes on in software if it fails |
 | No card, or no Vulkan driver for it | PASS, in software |
 
 What Chromium reported on the RTX 5060: compositing, rasterization and WebGL "enabled", Skia Graphite on Metal, "ANGLE Metal Renderer: NVIDIA GeForce RTX 5060".

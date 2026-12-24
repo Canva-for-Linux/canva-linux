@@ -56,6 +56,14 @@ crashes, and draws in software after the third crash. The manager then notes the
 until one of them changes. A window that would stay white, because part of the card's driver is missing, is noticed by a message of Darling; Canva is then restarted at once. What `diagnose` reports as the graphics in use comes from the kernel: the device files that the process has open and the
 driver that it has loaded.
 
+## The menu
+
+`launcher/menus.c` is a small macOS library in the runtime that the manager has loaded into Canva's main process. It replaces three methods of Darling's
+AppKit in memory: the menu in the window is drawn again when Canva replaces it, has the application's name, and moves to the top of the screen only
+while there is a window. Canva's files are not changed, and the processes for web pages do not load it.
+
+Closing Canva's window does not end Canva, as on macOS. "Show Canva" or the menu entry opens a new window, and "Stop Darling" ends it.
+
 ## Decisions
 
 **Updates need no background service.** The manager looks for a new Canva at most once a day, when its window opens or after Canva

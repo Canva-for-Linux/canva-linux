@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.4
+
+Fixed
+- Canva's menu is there from the start. "Electron" stood in its place, without the other menus, until the window was closed and opened again
+- No menu bar lies over the top of the desktop any more after Canva's window was closed, or before it opens
+- Stopping Canva with "Stop Darling" or `canva-linux stop` is no longer reported as an error
+
+Changed
+- New Darling build `darling-canva-20261224-2`, which the menus need. It is in the Ubuntu package; elsewhere it comes with the update of this
+  program or with `canva-linux runtime update`
+
 ## 0.1.3
 
 Security
