@@ -49,7 +49,9 @@ make 90.0.0 '#!/bin/sh
 echo canva-linux 90.0.0'
 make 91.0.0 '#!/bin/sh
 echo "error while loading shared libraries: libexample.so.9" >&2; exit 127'
-cp "$program" "$work/updater" 2>/dev/null || { install_it "$old"; cp "$program" "$work/updater"; }
+# from the package, since another version may be installed
+unpack "$work/this"
+cp "$work/this$program" "$work/updater"
 
 # <what> <expected status: 0 or 1> <expected version> <text in the output> <arguments>...
 try() {
